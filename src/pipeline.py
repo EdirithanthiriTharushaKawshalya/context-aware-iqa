@@ -130,8 +130,8 @@ class Phase4Pipeline:
             if self._classifier_cache and self._classifier_cache[0] == signature:
                 return self._classifier_cache[1], None
             model = ContextClassifier.load(path)
-            if model.metadata.get("training_protocol") != "human_event_holdout_v1":
-                raise ValueError("Classifier lacks independent-label/event-validation metadata")
+            if model.metadata.get("training_protocol") not in ("human_event_holdout_v1", "assisted_event_holdout_v1"):
+                raise ValueError("Classifier lacks supported label provenance and event-validation metadata")
             if model.metadata.get("implementation_sha256") != fingerprint:
                 raise ValueError("Classifier was trained with a different assessment implementation; retrain it before use")
             import hashlib
@@ -249,6 +249,8 @@ class Phase4Pipeline:
                                                           "global_features": global_feat})
                 prediction = classifier.predict(entry)
                 decision_source = f"learned_{classifier.model_type}"
+                if classifier.metadata.get("training_protocol") == "assisted_event_holdout_v1":
+                    notes.append("Keep/Review classifier trained with assisted labels.")
                 model_identifier = classifier.checkpoint_sha256
                 probability_keep = prediction["probability_keep"]
                 creative_style = prediction.get("creative_style", "Unknown")

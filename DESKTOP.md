@@ -436,6 +436,15 @@ exact-copy checks and uses the small rendition for visual burst suggestions.
 Clear the checkbox and reanalyze to assess at full resolution. The project saves
 the chosen mode and preserves explicit photographer decisions during reanalysis.
 
+Within an analysis run, exact byte copies of the same file format can reuse
+model inference. Each file keeps its own manual decision and duplicate record.
+Use **Borderline** to inspect photos close to the threshold that produced the
+recommendation. The technical pass preserves its Keep recommendations. The
+trained classifier can promote a technical Review when it predicts both
+Creative and Keep and its evidence checks pass. **Creative keeps** includes
+promoted photos. **Creative to inspect** includes creative candidates that
+still need review.
+
 ```powershell
 python -m pip install -r requirements-desktop.txt
 python -m PyInstaller desktop.spec
@@ -452,6 +461,12 @@ Run these commands from the repository root with Inno Setup's `ISCC.exe` on
 your PATH. Share `dist/installer/ContextAwareIQA-Setup.exe` as the installer
 for the current version. Each build uses the same output path. The `build/`
 directory and `dist/ContextAwareIQA/` are disposable once the installer is built.
+
+To ship a trained Keep/Review classifier, place the evaluated checkpoint at
+`outputs/context_fusion_model.pt` before running PyInstaller. The build
+includes that checkpoint when present. The desktop details panel shows whether
+the recommendation used the trained classifier or rules, and flags assisted
+training labels. The checkpoint must match the current assessment implementation.
 The bundled application can check its Tk interface and assessment imports using
 `ContextAwareIQA.exe --smoke-test`. It exits automatically; failures return exit
 code 1 and write `%TEMP%/context-aware-iqa-startup.log`. This check does not run

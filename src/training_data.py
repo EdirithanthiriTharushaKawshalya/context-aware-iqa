@@ -121,10 +121,11 @@ IMPLEMENTATION_FILES = ("cnn_features.py", "context_classifier.py", "pipeline.py
                         "desktop/image_io.py", "desktop/raw_quality.py")
 
 
-def implementation_fingerprint():
+def implementation_fingerprint(*, normalize_line_endings=True):
     root = Path(__file__).resolve().parent
     digest = hashlib.sha256()
     for name in IMPLEMENTATION_FILES:
         digest.update(name.encode())
-        digest.update((root/name).read_bytes())
+        source = (root/name).read_bytes()
+        digest.update(source.replace(b"\r\n", b"\n") if normalize_line_endings else source)
     return digest.hexdigest()

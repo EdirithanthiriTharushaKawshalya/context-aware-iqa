@@ -4,6 +4,12 @@ import threading
 from dataclasses import asdict
 
 from .project import Photo, Project
+from src.model_registry import engine_signature
+
+
+def assessment_signature(project):
+    signature = engine_signature(project.shot_type, project.motion_intent, quick_cull=project.quick_cull)
+    return f'{signature}:desktop-review-v2'
 
 
 def configure_analysis_runtime():
@@ -41,9 +47,7 @@ def assess_project(connection, data):
         project = Project(**data)
         connection.send(('stage', 'Scanning for new or changed photos…'))
         project.scan()
-        from src.model_registry import engine_signature
-        project.prepare_assessment(engine_signature(project.shot_type, project.motion_intent,
-                                                    quick_cull=project.quick_cull))
+        project.prepare_assessment(assessment_signature(project))
         connection.send(('engine_inventory', {'signature': project.assessment_signature,
                                               'photos': [asdict(photo) for photo in project.photos]}))
         if any(photo.status == 'Pending' and not photo.recycled for photo in project.photos):

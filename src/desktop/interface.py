@@ -161,7 +161,7 @@ def build(app):
     library = ttk.Frame(left, style='Card.TFrame')
     library.pack(fill='x', pady=(0, 10))
     ttk.Label(library, text='Photo library', style='Section.TLabel').pack(side='left')
-    filters = ttk.Combobox(library, textvariable=app.view, state='readonly', width=21, values=('All', 'Keep', 'Review', 'Final selection', 'Not chosen', 'Duplicates / bursts', 'Best in bursts', 'Burst alternatives', 'Creative keeps', 'Creative to inspect', 'Removal suggestions', 'Other Keep', 'Pending', 'Marked for removal', 'Recycled'))
+    filters = ttk.Combobox(library, textvariable=app.view, state='readonly', width=21, values=('All', 'Keep', 'Review', 'Borderline', 'Final selection', 'Not chosen', 'Duplicates / bursts', 'Best in bursts', 'Burst alternatives', 'Creative keeps', 'Creative to inspect', 'Removal suggestions', 'Other Keep', 'Pending', 'Marked for removal', 'Recycled'))
     filters.pack(side='right')
     filters.bind('<<ComboboxSelected>>', lambda _: app.refresh())
     quick_filters = ttk.Frame(left, style='Card.TFrame')

@@ -106,6 +106,61 @@ def test_quick_cull_limits_decoded_pixels_and_preserves_byte_identity(tmp_path):
     assert Project.load(saved).quick_cull
 
 
+def test_exact_copies_share_inference_and_preserve_individual_decisions(tmp_path):
+    for name, color in [('a.bmp', 'white'), ('b.bmp', 'white'), ('c.bmp', 'black')]:
+        Image.new('RGB', (32, 32), color).save(tmp_path/name)
+    project = Project(str(tmp_path))
+    project.scan()
+    project.photos[1].override = 'Review'
+    calls = []
+
+    def assess(image, config):
+        calls.append(image.getpixel((0, 0)))
+        return SimpleNamespace(unified_score=54, classification='Keep', review_reasons=[],
+                               decision_threshold=50, decision_source='learned_logistic')
+
+    project.analyze(SimpleNamespace(run=assess), None, threading.Event(), lambda _: None, prefetch=True)
+    assert calls == [(255, 255, 255), (0, 0, 0)]
+    first, copy, unrelated = project.photos
+    assert first.duplicate_features['file_sha256'] == copy.duplicate_features['file_sha256']
+    assert first.duplicate_features['file_sha256'] != unrelated.duplicate_features['file_sha256']
+    assert first.borderline and unrelated.borderline
+    assert copy.status == 'Keep' and copy.decision == 'Review' and not copy.borderline
+    saved = tmp_path/'project.iqa.json'
+    project.save(saved)
+    assert Project.load(saved).photos[0].borderline
+
+
+@pytest.mark.parametrize('learned,style,rule_score,motion,raw_dark,expected,source', [
+    ('Review', 'Standard', 85, 0, False, 'Keep', 'rules'),
+    ('Review', 'Creative', 40, 0, False, 'Review', 'rules'),
+    ('Keep', 'Standard', 40, 0, False, 'Review', 'rules'),
+    ('Keep', 'Creative', 85, .9, False, 'Keep', 'learned_creative_keep'),
+    ('Review', 'Creative', 85, 0, True, 'Review', 'rules'),
+])
+def test_classifier_only_promotes_creative_reviews(tmp_path, learned, style, rule_score, motion, raw_dark, expected, source):
+    from src.pipeline import PipelineConfig
+
+    Image.new('RGB', (24, 24)).save(tmp_path/'test.jpg')
+    project = Project(str(tmp_path))
+    project.scan()
+    context = dict(review_reasons=[], faces_required=False, motion_intent='auto')
+    if raw_dark:
+        context['raw_shadow_detail'] = {'dark_regions': 2, 'usable_regions': 1}
+    result = SimpleNamespace(
+        unified_score=35, classification=learned, review_reasons=[],
+        decision_threshold=50, decision_source='learned_logistic', rule_score=rule_score, base_score=90,
+        creative_style=style,
+        assessment_context=context, localization={}, local_features={'motion_blur_metric': motion},
+    )
+    project.analyze(SimpleNamespace(run=lambda *_: result), PipelineConfig(), threading.Event(), lambda _: None)
+    photo = project.photos[0]
+    assert photo.status == expected
+    assert photo.decision_source == source
+    assert photo.score == (rule_score if source == 'rules' else 35)
+    assert bool(photo.review_reasons) == (expected == 'Review')
+
+
 def test_export_never_overwrites_sources_and_preserves_names(tmp_path):
     project = collection(tmp_path)
     for photo in project.photos:

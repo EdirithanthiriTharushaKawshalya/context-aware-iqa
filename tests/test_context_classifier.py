@@ -33,12 +33,12 @@ def pipeline_for(sample):
         global_extractor=SimpleNamespace(extract=lambda *_: sample["global_features"]))
 
 
-def save_constant_model(path, keep=True):
+def save_constant_model(path, keep=True, protocol="human_event_holdout_v1"):
     model = ContextClassifier()
     with torch.no_grad():
         model.model.weight.zero_()
         model.model.bias.fill_(4. if keep else -4.)
-    model.metadata = {"training_protocol": "human_event_holdout_v1",
+    model.metadata = {"training_protocol": protocol,
                       "implementation_sha256": implementation_fingerprint()}
     model.save(path)
 
@@ -88,6 +88,15 @@ def test_learned_keep_does_not_hide_missing_detector_evidence(tmp_path):
     assert result.classification == "Review"
     assert result.decision_source == "learned_with_evidence_check"
     assert any("unavailable" in reason for reason in result.review_reasons)
+
+
+def test_assisted_checkpoint_uses_learned_decision_and_shows_provenance(tmp_path):
+    path = tmp_path/"model.pt"
+    save_constant_model(path, protocol="assisted_event_holdout_v1")
+    pipeline = pipeline_for(entry(500.))
+    result = pipeline.run(Image.new("RGB", (100, 100)), PipelineConfig(model_path=str(path)))
+    assert result.decision_source == "learned_logistic"
+    assert "Keep/Review classifier trained with assisted labels." in result.assessment_notes
 
 
 @pytest.mark.parametrize("shot_type,decision", [("auto", "Keep"), ("candid", "Keep"), ("portrait", "Review")])

@@ -9,7 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageOps, ImageTk
 
-from .analysis import AnalysisSession
+from .analysis import AnalysisSession, assessment_signature
 from .project import Photo, Project
 from .sessions import SessionStore
 
@@ -458,6 +458,7 @@ class DesktopApp:
             show = (view == 'All' or view == photo.decision or
                     view == 'Marked for removal' and photo.decision == 'Excluded' or
                     view == 'Review' and photo.decision in ('Error', 'Unsupported') or
+                    view == 'Borderline' and photo.borderline or
                     view == 'Creative keeps' and photo.creative_keep or
                     view == 'Creative to inspect' and (photo.style_label == 'Creative' or photo.possible_creative) and photo.decision == 'Review' or
                     view == 'Removal suggestions' and photo.relative in removal_names or
@@ -589,7 +590,11 @@ class DesktopApp:
         if photo.duplicate_group:
             measurements += f'\n{photo.duplicate_label} · ' + ('Exact visual/file copies' if photo.duplicate_kind == 'exact' else 'Similar burst candidates')
             measurements += '\nRecommendation uses Keep status, overall quality and weakest assessable subject detail. Facial expressions are not rated.'
-        self.details.set(f'{photo.relative}\nAI: {photo.status} · Keep score: {score}\nDecision: {photo.decision}\nStyle: {photo.style_label} ({style_source})' + measurements + '\n' + '\n'.join(photo.reasons))
+        source = 'Trained classifier' if photo.decision_source.startswith('learned_') else 'Rules'
+        if photo.decision_source == 'learned_creative_keep':
+            source = 'Creative Keep from trained classifier'
+        source_text = f' ({source})' if photo.status in ('Keep', 'Review') else ''
+        self.details.set(f'{photo.relative}\nRecommendation{source_text}: {photo.status} · Keep score: {score}\nDecision: {photo.decision}\nStyle: {photo.style_label} ({style_source})' + measurements + '\n' + '\n'.join(photo.reasons))
         try:
             path = self.project.path_for(photo)
             size = (max(32, self.preview_label.winfo_width()-16), max(32, self.preview_label.winfo_height()-16))
@@ -985,13 +990,13 @@ def main(smoke_test=False, root=None, splash=None):
         with tempfile.TemporaryDirectory(prefix='iqa-startup-') as folder:
             # Exercise real fingerprinting and one-per-group selection in the
             # packaged app, using only disposable generated photos.
-            from src.model_registry import engine_signature
             image = Image.new('RGB',(48,48),(40,90,120))
             exif = Image.Exif()
             exif[36867] = '2026:11:22 10:00:00'
             for name in ('copy-a.jpg','copy-b.jpg'):
                 image.save(Path(folder)/name,exif=exif)
-            project = Project(folder,assessment_signature=engine_signature())
+            project = Project(folder)
+            project.assessment_signature = assessment_signature(project)
             project.scan()
             for i,photo in enumerate(project.photos):
                 photo.status,photo.score = 'Keep',90.-i

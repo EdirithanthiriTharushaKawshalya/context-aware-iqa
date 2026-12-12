@@ -3,6 +3,7 @@ import json
 import math
 import os
 import shutil
+from collections import Counter, OrderedDict
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -62,6 +63,13 @@ class Photo:
     burst_detail_score: float | None = None
     render_profile: str = ''
     review_reasons: list | None = None
+    decision_threshold: float | None = None
+
+    @property
+    def borderline(self):
+        return (not self.recycled and not self.override and self.status in ('Keep', 'Review')
+                and self.decision_threshold is not None
+                and abs(self.score - self.decision_threshold) <= 5)
 
     @property
     def duplicate_label(self):
@@ -153,6 +161,7 @@ class Project:
                 if not photo.recycled and photo.status in ('Keep', 'Review', 'Error', 'Pending'):
                     photo.status, photo.score, photo.reasons = 'Pending', 0., []
                     photo.review_reasons = None
+                    photo.decision_threshold = None
                     photo.decision_source, photo.model_identifier = '', ''
                     photo.technical_score = photo.context_score = photo.creative_probability = None
                     photo.creative_style = 'Unknown'
@@ -237,6 +246,7 @@ class Project:
                         previous.status in ('Keep', 'Review', 'Error') and previous.render_profile != RAW_RENDER_PROFILE):
                     previous.status, previous.score, previous.reasons = 'Pending', 0., []
                     previous.review_reasons = None
+                    previous.decision_threshold = None
                     previous.duplicate_features = {}
                     previous.signature = previous.group = ''
                     previous.decision_source = previous.model_identifier = ''
@@ -439,6 +449,8 @@ class Project:
 
     def analyze(self, pipeline, config, stop, progress, before_photo=None, *, prefetch=False):
         """Called by a worker. Completed records can be saved after each callback."""
+        sizes = Counter(photo.size for photo in self.photos if photo.status == 'Pending' and not photo.recycled)
+        assessments = OrderedDict()
         for photo, pending_input in self._assessment_inputs(stop, prefetch):
             if stop.is_set():
                 break
@@ -450,12 +462,25 @@ class Project:
                 photo.render_profile = RAW_RENDER_PROFILE if is_raw(path) else ''
                 image, metadata, digest = (pending_input.result() if pending_input is not None
                                            else self._read_assessment_input(photo))
-                result = pipeline.run(image, config)
+                # Identical source bytes decoded by the same format share all
+                # model inputs. Keep reuse local to this run and bound memory.
+                key = (path.suffix.lower(), digest)
+                result = assessments.get(key) if sizes[photo.size] > 1 else None
+                if result is None:
+                    result = pipeline.run(image, config)
                 if not math.isfinite(result.unified_score):
                     raise ValueError('Assessment returned an invalid score.')
+                localization = getattr(result, 'localization', {})
+                if (sizes[photo.size] > 1 and localization.get('person_detector_status') != 'failed'
+                        and localization.get('face_detector_status') != 'failed'):
+                    assessments[key] = result
+                    assessments.move_to_end(key)
+                    if len(assessments) > 32:
+                        assessments.popitem(last=False)
                 photo.score = float(result.unified_score)
                 photo.status = result.classification
                 photo.decision_source = getattr(result, 'decision_source', 'rules')
+                photo.decision_threshold = getattr(result, 'decision_threshold', None)
                 photo.model_identifier = getattr(result, 'model_identifier', '')
                 photo.technical_score = getattr(result, 's_local', None)
                 photo.context_score = getattr(result, 's_global', None)
@@ -464,10 +489,13 @@ class Project:
                 photo.photographic_profiles = list(getattr(result, 'photographic_profiles', []))
                 photo.possible_creative = getattr(result, 'possible_creative', False)
                 photo.review_reasons = list(result.review_reasons)
+                self._apply_creative_review(photo, result, config)
                 if photo.status == 'Review' and not photo.review_reasons:
                     photo.review_reasons = ['The combined assessment is below the Keep threshold; inspect focus, exposure, and contrast.']
                 photo.reasons = list(photo.review_reasons)
                 photo.reasons.extend(getattr(result, 'assessment_notes', []))
+                if photo.decision_source == 'learned_creative_keep':
+                    photo.reasons.append('The technical checks flagged this photo. The trained classifier rated it Creative and suitable to Keep.')
                 if self.quick_cull:
                     photo.reasons.append('Quick cull uses a reduced rendering. Inspect critical focus at 100% or reassess at full resolution.')
                 if is_raw(path):
@@ -478,7 +506,7 @@ class Project:
                     photo.reasons.append(f'Learned Keep score: {result.unified_score:.1f}/100; threshold: {result.decision_threshold:.1f}.')
                 if photo.status == 'Review' and not photo.reasons:
                     photo.reasons = ['Quality score is below the Keep threshold.']
-                self.describe_duplicates(photo,image,metadata,getattr(result,'localization',{}),file_sha256=digest)
+                self.describe_duplicates(photo,image,metadata,localization,file_sha256=digest)
                 records = getattr(result,'local_features',{}).get('subject_metrics',[])
                 details = [r['local_technical_score'] for r in records if r.get('face_assessable')]
                 photo.burst_detail_score = min(details) if details else photo.technical_score
@@ -492,6 +520,33 @@ class Project:
                     image.close()
             progress(photo)
         self.update_duplicate_groups()
+
+    @staticmethod
+    def _apply_creative_review(photo, result, config):
+        """Preserve the technical baseline and let the model rescue creative shots."""
+        if not photo.decision_source.startswith('learned_') or getattr(result, 'rule_score', None) is None:
+            return
+        from src.quality_policy import apply_policy
+
+        context = result.assessment_context
+        _, _, _, reasons = apply_policy(result.base_score, result.localization, result.local_features, context, config)
+        raw_detail = context.get('raw_shadow_detail')
+        if (raw_detail and raw_detail['dark_regions'] > raw_detail['usable_regions']
+                and not context.get('silhouette_supported')):
+            reasons.append('Some dark RAW regions have limited detail after lifting. Inspect focus and exposure at 100%.')
+
+        technical_keep = result.rule_score >= config.threshold and not reasons
+        if not technical_keep and result.classification == 'Keep' and photo.creative_style == 'Creative':
+            photo.decision_source = 'learned_creative_keep'
+            return
+
+        photo.status = 'Keep' if technical_keep else 'Review'
+        photo.score = result.rule_score
+        photo.decision_threshold = config.threshold
+        photo.decision_source = 'rules'
+        if not technical_keep and result.decision_source == 'learned_with_evidence_check':
+            reasons.extend(result.review_reasons)
+        photo.review_reasons = list(dict.fromkeys(reasons))
 
     def describe_duplicates(self, photo, image, metadata, localization=None, *, file_sha256=None):
         import hashlib
