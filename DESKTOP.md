@@ -439,6 +439,7 @@ the chosen mode and preserves explicit photographer decisions during reanalysis.
 ```powershell
 python -m pip install -r requirements-desktop.txt
 python -m PyInstaller desktop.spec
+ISCC.exe installer/windows.iss
 ```
 
 The result is a folder distribution at `dist/ContextAwareIQA/`; distribute the
@@ -447,7 +448,10 @@ Inno Setup to produce a per-user installer and shortcuts. Packaging configuratio
 is provided; a clean-machine installation and model-cache check are required
 before releasing it. Code signing and automatic updates are not included.
 
-The installer output is `dist/installer/ContextAwareIQA-Setup.exe`.
+Run these commands from the repository root with Inno Setup's `ISCC.exe` on
+your PATH. Share `dist/installer/ContextAwareIQA-Setup.exe` as the installer
+for the current version. Each build uses the same output path. The `build/`
+directory and `dist/ContextAwareIQA/` are disposable once the installer is built.
 The bundled application can check its Tk interface and assessment imports using
 `ContextAwareIQA.exe --smoke-test`. It exits automatically; failures return exit
 code 1 and write `%TEMP%/context-aware-iqa-startup.log`. This check does not run
