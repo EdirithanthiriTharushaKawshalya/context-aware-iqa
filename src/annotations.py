@@ -8,6 +8,8 @@ import tempfile
 
 from src.scene_context import SHOT_TYPES, MOTION_INTENTS
 
+SHAKE_LABELS = ("", "Intentional shake", "Accidental shake")
+
 
 class AnnotationStore:
     def __init__(self, path):
@@ -22,10 +24,11 @@ class AnnotationStore:
         if not self.fields or not required.issubset(self.fields):
             raise ValueError("Create the blind annotation sheet with scripts/prepare_human_labels.py first")
         # Older sheets remain readable; the new field is persisted on next save.
-        if "creative_style" not in self.fields:
-            self.fields.append("creative_style")
-        for row in self.rows:
-            row.setdefault("creative_style", "")
+        for field in ("creative_style", "shake_label"):
+            if field not in self.fields:
+                self.fields.append(field)
+            for row in self.rows:
+                row.setdefault(field, "")
         ids = [row["image_id"] for row in self.rows]
         if len(ids) != len(set(ids)) or not all(ids):
             raise ValueError("Annotation image IDs must be unique and nonempty")
@@ -64,7 +67,7 @@ class AnnotationStore:
                 Path(name).unlink()
 
     def save_label(self, image_id, label, reviewer, reason="", shot_type="auto", motion_intent="auto",
-                   creative_notes="", expected_digest=None, creative_style=""):
+                   creative_notes="", expected_digest=None, creative_style="", shake_label=""):
         if label not in ("Keep", "Review") or not reviewer.strip():
             raise ValueError("Choose Keep or Review and identify the photographer")
         if label == "Review" and not reason.strip():
@@ -73,12 +76,15 @@ class AnnotationStore:
             raise ValueError("Unsupported photographic context")
         if creative_style not in ("", "Creative", "Standard"):
             raise ValueError("Choose Creative, Standard or leave style unspecified")
+        if shake_label not in SHAKE_LABELS:
+            raise ValueError("Choose intentional shake, accidental shake or leave it unspecified")
         matches = [row for row in self.rows if row["image_id"] == image_id]
         if not matches:
             raise ValueError("Unknown photo")
         matches[0].update(expert_score_usability=label, label_source="human", labeler_id=reviewer.strip(),
                           review_reason=reason.strip() if label == "Review" else "", shot_type=shot_type,
-                          motion_intent=motion_intent, creative_notes=creative_notes.strip(), creative_style=creative_style)
+                          motion_intent=motion_intent, creative_notes=creative_notes.strip(),
+                          creative_style=creative_style, shake_label=shake_label)
         self._write(expected_digest or self.digest)
 
     def assign_event(self, event, split, expected_digest=None):

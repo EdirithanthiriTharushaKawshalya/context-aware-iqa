@@ -22,13 +22,16 @@ class SemanticLocalizer:
     Preserves original aspect ratio and coordinates.
     """
 
-    def __init__(self, device: str = "auto", confidence_threshold: float = 0.5):
+    def __init__(self, device: str = "auto", confidence_threshold: float = 0.5, *,
+                 channels_last=False, adaptive_face_size=False):
         if device == "auto":
             self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         else:
             self.device = torch.device(device)
 
         self.conf_thresh = confidence_threshold
+        self.channels_last = channels_last
+        self.adaptive_face_size = adaptive_face_size
         self._subject_detector = None
         self._retinaface_detector = None
         self._face_init_attempted = False
@@ -41,6 +44,8 @@ class SemanticLocalizer:
             weights = detection.SSDLite320_MobileNet_V3_Large_Weights.DEFAULT
             model = detection.ssdlite320_mobilenet_v3_large(weights=weights)
             model.to(self.device)
+            if self.channels_last:
+                model.to(memory_format=torch.channels_last)
             model.eval()
             self._subject_detector = model
         except Exception as e:
@@ -57,10 +62,68 @@ class SemanticLocalizer:
             from facexlib.detection import init_detection_model
             # Use CPU or device
             model = init_detection_model("retinaface_resnet50", half=False, device=str(self.device))
+            if self.channels_last:
+                model.to(memory_format=torch.channels_last)
             self._retinaface_detector = model
             return model
         except Exception:
             return None
+
+    def _detect_faces(self, detector, pixels, subjects):
+        import cv2
+
+        height, width = pixels.shape[:2]
+        longest = max(height, width)
+        limits = (1600,)
+        if (getattr(self, "adaptive_face_size", False) and longest > 960 and 1 <= len(subjects) <= 3
+                and all(x2-x1 >= .12*width and y2-y1 >= .35*height
+                        for x1, y1, x2, y2 in (subject["subject_bbox"] for subject in subjects))):
+            limits = (960, 1600)
+
+        for limit in limits:
+            scale = min(1., limit/longest)
+            view = cv2.resize(pixels, (max(1, int(width*scale)), max(1, int(height*scale)))) if scale < 1. else pixels
+            with torch.inference_mode():
+                detections = detector.detect_faces(view[:, :, ::-1])
+            if limit == limits[-1]:
+                return detections, scale
+
+            centers = [((face[0]+face[2])/(2*scale), (face[1]+face[3])/(2*scale))
+                       for face in detections if face[4] >= .8]
+            # Only accept the fast pass when each person has one distinct,
+            # high-confidence face in their upper body box.
+            matches = [{i for i, (x, y) in enumerate(centers) if x1 <= x <= x2 and y1 <= y <= y1+.6*(y2-y1)}
+                       for x1, y1, x2, y2 in (subject["subject_bbox"] for subject in subjects)]
+            if (len(detections) == len(subjects) == len(centers)
+                    and all(len(match) == 1 for match in matches)
+                    and len(set.union(*matches)) == len(subjects)):
+                return detections, scale
+
+    def _person_tensor(self, img):
+        transform = getattr(self._subject_detector, "transform", None)
+        fixed_size = getattr(transform, "fixed_size", None)
+        if not getattr(self, "channels_last", False) or not fixed_size:
+            return TF.to_tensor(img).unsqueeze(0).to(self.device), (1., 1.)
+
+        # SSDLite already bilinearly resizes every input to a fixed shape.
+        # Sample that grid before allocating or transferring a float tensor.
+        # Channel normalization is affine and commutes with interpolation.
+        width, height = img.size
+        target_w, target_h = fixed_size
+        if width <= target_w and height <= target_h:
+            return TF.to_tensor(img).unsqueeze(0).to(self.device), (1., 1.)
+        pixels = np.asarray(img)
+        x = np.maximum((np.arange(target_w, dtype=np.float32)+.5)*(width/target_w)-.5, 0)
+        y = np.maximum((np.arange(target_h, dtype=np.float32)+.5)*(height/target_h)-.5, 0)
+        left, top = x.astype(np.intp), y.astype(np.intp)
+        right, bottom = np.minimum(left+1, width-1), np.minimum(top+1, height-1)
+        fx = (x-left).astype(np.float32)[None, :, None]
+        fy = (y-top).astype(np.float32)[:, None, None]
+        upper = pixels[top[:, None], left]*(1-fx) + pixels[top[:, None], right]*fx
+        lower = pixels[bottom[:, None], left]*(1-fx) + pixels[bottom[:, None], right]*fx
+        reduced = (upper*(1-fy)+lower*fy)/255.
+        tensor = torch.from_numpy(reduced).permute(2, 0, 1).unsqueeze(0).to(self.device)
+        return tensor, (width/target_w, height/target_h)
 
     def localize(self, image_input: Any) -> Dict[str, Any]:
         """
@@ -81,7 +144,9 @@ class SemanticLocalizer:
             with Image.open(image_input) as source:
                 img = ImageOps.exif_transpose(source).convert("RGB")
         elif isinstance(image_input, Image.Image):
-            img = ImageOps.exif_transpose(image_input).convert("RGB")
+            orientation = image_input.getexif().get(274, 1)
+            img = (image_input if image_input.mode == "RGB" and orientation not in range(2, 9)
+                   else ImageOps.exif_transpose(image_input).convert("RGB"))
         else:
             raise ValueError(f"Unsupported image_input type: {type(image_input)}")
 
@@ -108,8 +173,8 @@ class SemanticLocalizer:
         # 1. Detect Primary Person (Subject)
         if self._subject_detector is not None:
             try:
-                tensor = TF.to_tensor(img).unsqueeze(0).to(self.device)
-                with torch.no_grad():
+                tensor, (scale_x, scale_y) = self._person_tensor(img)
+                with torch.inference_mode():
                     preds = self._subject_detector(tensor)[0]
 
                 # COCO class 1 is 'person'
@@ -120,7 +185,8 @@ class SemanticLocalizer:
 
                     for box, score in zip(person_boxes, person_scores):
                         x1, y1, x2, y2 = box.tolist()
-                        clipped = [max(0., x1), max(0., y1), min(float(orig_w), x2), min(float(orig_h), y2)]
+                        clipped = [max(0., x1*scale_x), max(0., y1*scale_y),
+                                   min(float(orig_w), x2*scale_x), min(float(orig_h), y2*scale_y)]
                         if clipped[2]-clipped[0] >= 2 and clipped[3]-clipped[1] >= 2:
                             result["subjects"].append({"subject_bbox": clipped, "subject_confidence": float(score),
                                 "face_detected": False, "face_bbox": None, "face_confidence": 0.,
@@ -145,18 +211,7 @@ class SemanticLocalizer:
 
         if face_detector is not None:
             try:
-                import cv2
-                np_img = np.array(img)[:, :, ::-1]  # RGB to BGR
-                # Scale down for fast face inference while preserving exact aspect ratio
-                max_d = 1600
-                scale = max_d / max(orig_h, orig_w) if max(orig_h, orig_w) > max_d else 1.0
-                if scale < 1.0:
-                    small = cv2.resize(np_img, (int(orig_w * scale), int(orig_h * scale)))
-                else:
-                    small = np_img
-
-                with torch.no_grad():
-                    bboxes = face_detector.detect_faces(small)
+                bboxes, scale = self._detect_faces(face_detector, np.asarray(img), result["subjects"])
                 result["face_detector_status"] = "ok"
                 for detected in bboxes:
                     if detected[4] < .6:

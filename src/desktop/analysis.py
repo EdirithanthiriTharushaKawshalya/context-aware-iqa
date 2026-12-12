@@ -6,6 +6,34 @@ from dataclasses import asdict
 from .project import Photo, Project
 
 
+def configure_analysis_runtime():
+    import os
+    import torch
+
+    # Leave CPU time for photo decoding and the desktop UI. The tested build
+    # uses CPU inference; CUDA-enabled installations retain automatic GPU use.
+    cores = getattr(os, 'process_cpu_count', os.cpu_count)() or 1
+    torch.set_num_threads(min(torch.get_num_threads(), 4, max(1, cores - 1)))
+    try:
+        import cv2
+        cv2.setNumThreads(1)
+    except ImportError:
+        pass  # Face detection is optional.
+
+
+def create_analysis_pipeline(shot_type="auto"):
+    import torch
+    from src.pipeline import Phase4Pipeline
+    from src.semantic_localizer import SemanticLocalizer
+    from .raw_quality import RawAwareLocalizer
+
+    configure_analysis_runtime()
+    localizer = SemanticLocalizer(channels_last=torch.backends.mkldnn.is_available()
+                                  or torch.cuda.is_available(),
+                                  adaptive_face_size=not torch.cuda.is_available() and shot_type in ('auto', 'candid'))
+    return Phase4Pipeline(localizer=RawAwareLocalizer(localizer))
+
+
 def assess_project(connection, data):
     """Spawn entry point: no Tk objects, filesystem writes, or shared models."""
     try:
@@ -19,16 +47,15 @@ def assess_project(connection, data):
                                               'photos': [asdict(photo) for photo in project.photos]}))
         if any(photo.status == 'Pending' and not photo.recycled for photo in project.photos):
             connection.send(('stage', 'Loading assessment engine…'))
-            from src.pipeline import Phase4Pipeline, PipelineConfig
+            from src.pipeline import PipelineConfig
             connection.send(('stage', 'Initializing models. First use may download weights; Pause can cancel startup.'))
-            from .raw_quality import RawFocusExtractor, RawAwareLocalizer
-            pipeline = Phase4Pipeline(local_extractor=RawFocusExtractor())
-            pipeline.localizer = RawAwareLocalizer(pipeline.localizer)
+            pipeline = create_analysis_pipeline(project.shot_type)
             config = PipelineConfig(shot_type=project.shot_type, motion_intent=project.motion_intent)
             project.analyze(
                 pipeline, config, threading.Event(),
                 lambda photo: connection.send(('photo', asdict(photo))),
                 before_photo=lambda photo: connection.send(('stage', f'Assessing {photo.relative}…')),
+                prefetch=True,
             )
         connection.send(('stage', 'Finding exact copies and similar burst shots…'))
         project.refresh_duplicate_fingerprints(

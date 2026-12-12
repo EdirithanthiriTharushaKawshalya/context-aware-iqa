@@ -2,10 +2,11 @@
 import os
 from pathlib import Path
 
-from PIL import Image, ImageOps
 import streamlit as st
 
-from src.annotations import AnnotationStore
+from src.annotations import AnnotationStore, SHAKE_LABELS
+from src.desktop.image_io import is_raw, read_photo
+from src.desktop.raw_quality import brighten, exposure_gains, focus_gain
 from src.scene_context import SHOT_TYPES, MOTION_INTENTS
 
 ROOT = Path(__file__).resolve().parent
@@ -56,13 +57,21 @@ def main():
         st.session_state["shown_photo"] = image_id
         st.session_state["shown_digest"] = store.digest
     image_path = (ROOT/row["file_path"]).resolve()
+    raw = is_raw(image_path)
     try:
-        with Image.open(image_path) as image:
-            display = ImageOps.exif_transpose(image).convert("RGB")
+        display = read_photo(image_path, size=(1600, 1600))
+        if raw:
+            gain = max(2., focus_gain(display.convert("L")))
+            views = dict(zip(("Neutral", "Moderate lift", "Stronger lift"), exposure_gains(gain)))
+            view = st.radio("RAW inspection exposure", list(views), horizontal=True)
+            if views[view] > 1:
+                display = brighten(display, views[view])
         st.image(display, caption=f"{image_id} · {row.get('burst_id', '')}", width="stretch")
-    except OSError as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         st.error(f"Cannot open photo: {exc}")
         return
+    if raw:
+        st.caption("RAW: choose Keep if you would take this capture into editing for delivery.")
     with st.form("label_"+image_id):
         options = ["Unlabelled", "Keep", "Review"]
         current = row["expert_score_usability"] or "Unlabelled"
@@ -75,12 +84,16 @@ def main():
             format_func=lambda value: value or "Unspecified",
             help="Creative effects can be Keep or Review. Judge delivery suitability separately; accidental blur is not a creative effect.")
         st.caption("Use auto context for automatic-use experiments. Explicit context must also be available during assessment.")
+        shake = st.selectbox("Whole-frame camera shake", SHAKE_LABELS,
+                             index=SHAKE_LABELS.index(row.get("shake_label", "")),
+                             format_func=lambda value: value or "Unspecified",
+                             help="Used for evaluation. Leave unspecified if the photographer's intent is uncertain.")
         shot = st.selectbox("Shot type", SHOT_TYPES, index=SHOT_TYPES.index(row.get("shot_type") or "auto"))
         motion = st.selectbox("Motion intent", MOTION_INTENTS, index=MOTION_INTENTS.index(row.get("motion_intent") or "auto"))
         if st.form_submit_button("Save judgment"):
             try:
                 store.save_label(image_id, label, reviewer, reason, shot, motion, notes,
-                                 st.session_state["shown_digest"], creative_style=creative_style)
+                                 st.session_state["shown_digest"], creative_style=creative_style, shake_label=shake)
                 st.session_state.pop("shown_digest", None)
                 st.rerun()
             except (OSError, ValueError) as exc:

@@ -40,7 +40,6 @@ class GlobalFeatureExtractor:
         """
         orig_w, orig_h = img.size
         gray = img.convert("L")
-        gray_np = np.array(gray)
 
         # 1. Whole-frame Sharpness & Contrast
         edges = gray.filter(ImageFilter.FIND_EDGES)
@@ -49,14 +48,15 @@ class GlobalFeatureExtractor:
         edge_stat = ImageStat.Stat(edges)
         global_sharpness = float(edge_stat.var[0]) if edge_stat.var else 0.0
 
-        lum_stat = ImageStat.Stat(gray)
+        histogram = gray.histogram()
+        lum_stat = ImageStat.Stat(histogram)
         global_contrast = float(lum_stat.stddev[0]) if lum_stat.stddev else 0.0
         mean_lum = float(lum_stat.mean[0]) if lum_stat.mean else 128.0
 
         # 2. Exposure Quality (Overexposure / Underexposure)
         total_pixels = orig_w * orig_h
-        highlight_clipping = float(np.sum(gray_np >= 250) / total_pixels)
-        shadow_clipping = float(np.sum(gray_np <= 5) / total_pixels)
+        highlight_clipping = sum(histogram[250:]) / total_pixels
+        shadow_clipping = sum(histogram[:6]) / total_pixels
 
         # Penalty for severe over/under exposure (> 15% blown out or black)
         exposure_penalty = max(0.0, (highlight_clipping - 0.08) * 40.0) + max(0.0, (shadow_clipping - 0.08) * 40.0)
@@ -81,7 +81,7 @@ class GlobalFeatureExtractor:
                 subject_mask[max(0,y1):min(orig_h,y2), max(0,x1):min(orig_w,x2)] = True
             bg_mask = ~subject_mask
             if bg_mask.sum() > 1000 and subject_mask.any():
-                gy, gx = np.gradient(gray_np.astype(np.float32))
+                gy, gx = np.gradient(np.asarray(gray, dtype=np.float32))
                 energy = gx**2 + gy**2
                 dof_separation = float((energy[subject_mask].mean()+1e-6)/(energy[bg_mask].mean()+1e-6))
                 # Exclude box boundaries: artificial mask/crop edges must not

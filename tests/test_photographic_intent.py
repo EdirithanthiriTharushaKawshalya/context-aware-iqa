@@ -126,7 +126,8 @@ def test_machine_inventory_resumes_after_interruption_without_touching_human_lab
         if len(calls) == 2:
             raise KeyboardInterrupt('terminal closed')
         return SimpleNamespace(classification='Review', unified_score=30., photographic_profiles=['Low-light / low-key'],
-                               possible_creative=False, review_reasons=['uncertain'], assessment_notes=[])
+                               possible_creative=False, review_reasons=['uncertain'], assessment_notes=[],
+                               local_features={})
     monkeypatch.setattr(batch, 'Phase4Pipeline', lambda: SimpleNamespace(run=run))
     output = tmp_path/'machine.jsonl'
     monkeypatch.setattr(sys, 'argv', ['batch', '--manifest', str(manifest), '--output', str(output)])

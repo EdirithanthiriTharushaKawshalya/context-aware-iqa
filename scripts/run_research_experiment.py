@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import numpy as np
-from PIL import Image
+from src.desktop.image_io import read_photo
 import torch
 import torchvision
 
@@ -25,7 +25,7 @@ from scripts.train_context_classifier import extract_rows, evaluate, fit_creativ
 from src.context_classifier import ContextClassifier, classification_metrics, missing_evidence_reasons
 from src.pipeline import Phase4Pipeline, PipelineConfig
 from src.research_reporting import write_comparison, write_predictions
-from src.training_data import audit_image_contents, implementation_fingerprint, load_human_partitions
+from src.training_data import audit_image_contents, implementation_fingerprint, training_partitions
 
 
 def sha(path):
@@ -62,14 +62,14 @@ def benchmark(path, rows, pipeline):
     config = PipelineConfig(decision_mode="learned" if path is not None else "rules",
                             model_path=str(path) if path is not None else None)
     # Initialize checkpoint and lazy detectors outside timed samples.
-    with Image.open(rows[0]["absolute_path"]) as image:
+    with read_photo(rows[0]["absolute_path"]) as image:
         pipeline.run(image, PipelineConfig(**{**config.__dict__, "shot_type": rows[0]["shot_type"],
                                              "motion_intent": rows[0]["motion_intent"]}))
     seconds = []
     for row in rows:
         config.shot_type, config.motion_intent = row["shot_type"], row["motion_intent"]
         start = time.perf_counter()
-        with Image.open(row["absolute_path"]) as image:
+        with read_photo(row["absolute_path"]) as image:
             pipeline.run(image, config)
         seconds.append(time.perf_counter()-start)
     return {"images": len(seconds), "mean_seconds": float(np.mean(seconds)),
@@ -81,7 +81,7 @@ def musiq_report(baseline, rows):
     scores, seconds = [], []
     for row in rows:
         start = time.perf_counter()
-        with Image.open(row["absolute_path"]) as image:
+        with read_photo(row["absolute_path"]) as image:
             scores.append(baseline.score(image))
         seconds.append(time.perf_counter()-start)
     return scores, {"mean_seconds": float(np.mean(seconds)), "images": len(seconds),
@@ -172,7 +172,7 @@ def evaluate_run(args, partitions, metadata):
             cnn_entries, cnn_times = [], []
             for row, entry, seconds in zip(rows, entries, times):
                 start = time.perf_counter()
-                with Image.open(row["absolute_path"]) as image:
+                with read_photo(row["absolute_path"]) as image:
                     cnn_entries.append(model.prepare_entry(image, entry))
                 cnn_times.append(seconds+time.perf_counter()-start)
             entries, times = cnn_entries, cnn_times
@@ -214,6 +214,7 @@ def evaluate_run(args, partitions, metadata):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", default=str(ROOT/"outputs"/"human_labels.csv"))
+    parser.add_argument("--online-data", action="store_true", help="Fetch missing labelled photos from the private Hugging Face dataset")
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--run-dir")
     operation.add_argument("--evaluate-run")
@@ -228,7 +229,11 @@ def main():
         parser.error("Use positive epochs and an image size between 224 and 1024")
     if args.activate and not args.evaluate_run:
         parser.error("--activate requires --evaluate-run")
-    partitions = load_human_partitions(args.manifest, ROOT)
+    with training_partitions(args.manifest, ROOT, online=args.online_data) as partitions:
+        run(args, partitions)
+
+
+def run(args, partitions):
     metadata = {"training_protocol": "human_event_holdout_v1", "manifest_sha256": sha(args.manifest),
                 "dataset_sha256": audit_image_contents(partitions), "implementation_sha256": implementation_fingerprint(),
                 "events": {s: sorted({r["event_id"] for r in rows}) for s, rows in partitions.items()},

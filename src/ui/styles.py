@@ -463,20 +463,24 @@ def render_html_confidence_gauge(conf_pct: float, conf_tier: str, score: float, 
     """
 
 
-def render_html_ground_truth(gt_label: str, match_flag: bool, defect_flag: str, baseline_score: str) -> str:
-    match_color = "#3fb950" if match_flag else "#d29922"
-    match_text = "Aligned" if match_flag else "Divergent"
+def render_html_ground_truth(gt_label, match_flag, defect_flag, baseline_score, reference_source="") -> str:
+    from html import escape
+
+    match_color = "#8b949e" if match_flag is None else "#3fb950" if match_flag else "#d29922"
+    match_text = "No comparison" if match_flag is None else "Aligned" if match_flag else "Divergent"
+    title = "Ground Truth Alignment" if reference_source == "Photographer label" else "Reference Label Alignment"
+    source = f"{escape(reference_source)} &nbsp;|&nbsp; " if reference_source else ""
     return f"""
     <div class="kpi-card">
         <div>
-            <div class="kpi-label">Ground Truth Alignment</div>
+            <div class="kpi-label">{title}</div>
             <div style="font-size:1.1rem;font-weight:700;color:#e6edf3;margin-top:6px;font-family:'JetBrains Mono',monospace;">
-                {gt_label}
+                {escape(gt_label)}
                 <span style="font-size:0.72rem;font-weight:600;color:{match_color};margin-left:8px;text-transform:uppercase;letter-spacing:0.06em;">{match_text}</span>
             </div>
         </div>
         <div class="kpi-subtext" style="margin-top:4px;">
-            Defect: <b style="color:#e6edf3;">{defect_flag}</b>&nbsp;&nbsp;|&nbsp;&nbsp;Baseline: <b style="color:#e6edf3;">{baseline_score}</b>
+            {source}Defect: <b style="color:#e6edf3;">{escape(defect_flag)}</b>&nbsp;&nbsp;|&nbsp;&nbsp;Baseline: <b style="color:#e6edf3;">{escape(baseline_score)}</b>
         </div>
     </div>
     """

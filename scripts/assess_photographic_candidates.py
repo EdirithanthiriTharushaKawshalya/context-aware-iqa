@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from PIL import Image, ImageOps
+from src.desktop.image_io import is_raw, read_photo
 from src.pipeline import Phase4Pipeline, PipelineConfig
 from src.training_data import implementation_fingerprint
 
@@ -47,6 +47,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", default=str(ROOT/"outputs"/"human_labels.csv"))
     parser.add_argument("--output", default=str(ROOT/"outputs"/"automated_photographic_assessments.jsonl"))
+    parser.add_argument("--event", action="append", help="Limit assessment to this event ID; repeat for more events")
     parser.add_argument("--max-side", type=int, default=640)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--workers", type=int, default=1, help="Independent assessment engines; each consumes additional memory")
@@ -73,6 +74,10 @@ def main():
                 continue
     with open(args.manifest, newline="", encoding="utf-8-sig") as handle:
         rows = list(csv.DictReader(handle))
+    if args.event:
+        if missing := set(args.event) - {row['event_id'] for row in rows}:
+            parser.error(f"Unknown events: {', '.join(sorted(missing))}")
+        rows = [row for row in rows if row["event_id"] in args.event]
     engines = threading.local()
     def assess(row):
         path = ROOT/row["file_path"]
@@ -85,9 +90,11 @@ def main():
                 record["source_sha256"] = hashlib.file_digest(handle, "sha256").hexdigest()
             if (all(previous.get(k) == v for k, v in record.items()) and "error" not in previous):
                 return previous
-            with Image.open(path) as source:
-                image = ImageOps.exif_transpose(source).convert("RGB")
-            image.thumbnail((args.max_side, args.max_side))
+            bounds = (args.max_side, args.max_side)
+            raw = is_raw(path)
+            image = read_photo(path, size=bounds if raw else None)
+            if not raw:
+                image.thumbnail(bounds)
             if not hasattr(engines, "pipeline"):
                 engines.pipeline = Phase4Pipeline()
             result = engines.pipeline.run(image, PipelineConfig(decision_mode="rules"))
@@ -95,6 +102,11 @@ def main():
                           photographic_profiles=result.photographic_profiles,
                           possible_creative=result.possible_creative,
                           review_reasons=result.review_reasons, notes=result.assessment_notes,
+                          raw_focus_gain=result.local_features.get("raw_focus_gain"),
+                          face_sharpness=result.local_features.get("face_sharpness"),
+                          subject_sharpness=result.local_features.get("subject_sharpness"),
+                          motion_blur=result.local_features.get("motion_blur_metric"),
+                          assessable_faces=result.local_features.get("assessable_face_count"),
                           assessed_size=list(image.size),
                           limitation="Preview-resolution rules; not artistic ground truth or original-resolution focus validation.")
         except (OSError, ValueError, RuntimeError) as exc:

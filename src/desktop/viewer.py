@@ -4,6 +4,7 @@ from tkinter import ttk
 
 from PIL import ImageTk
 
+from .image_io import is_raw
 from .previews import PreviewLoader
 
 
@@ -14,6 +15,9 @@ class PhotoViewer:
         self.requested = None
         self.displayed = None
         self.resize_timer = None
+        self.raw = is_raw(path)
+        self.neutral_image = None
+        self.canvas_image = None
         self.window = tk.Toplevel(parent or root)
         self.window.title(photo.relative)
         width = min(1050, root.winfo_screenwidth()-80)
@@ -33,6 +37,12 @@ class PhotoViewer:
         self.fit_button.pack(side='left')
         self.actual_button = ttk.Button(toolbar, text='100%', command=lambda: self.set_mode('actual'))
         self.actual_button.pack(side='left', padx=6)
+        if self.raw:
+            self.exposure = tk.StringVar(master=self.window, value='Neutral')
+            selector = ttk.Combobox(toolbar, textvariable=self.exposure, state='readonly',
+                                    values=('Neutral', 'Moderate lift', 'Strong lift'), width=15)
+            selector.pack(side='left', padx=6)
+            selector.bind('<<ComboboxSelected>>', self.update_exposure)
         self.status = tk.StringVar(master=self.window)
         ttk.Label(toolbar, textvariable=self.status).pack(side='right')
         self.canvas = tk.Canvas(self.window, background='#202127', highlightthickness=0)
@@ -80,6 +90,7 @@ class PhotoViewer:
         self.requested = key
         self.canvas.delete('all')
         self.canvas.photo = None
+        self.neutral_image = self.canvas_image = None
         self.canvas.create_text(24, 24, anchor='nw', text='Loading photo…', fill='#b4adbf')
         self.loader.request(key, self.path, size, self.loaded)
 
@@ -91,16 +102,31 @@ class PhotoViewer:
             self.canvas.create_text(24, 24, anchor='nw', text=f'Preview unavailable: {error}', fill='#b4adbf')
             return
         self.displayed = key
-        self.canvas.photo = ImageTk.PhotoImage(image, master=self.window)
+        if self.raw:
+            self.neutral_image = image
+            self.canvas.photo = ImageTk.PhotoImage(self.exposure_view(), master=self.window)
+        else:
+            self.canvas.photo = ImageTk.PhotoImage(image, master=self.window)
         if self.mode == 'fit':
             width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
             self.canvas.configure(scrollregion=(0, 0, width, height))
-            self.canvas.create_image(width//2, height//2, image=self.canvas.photo)
+            self.canvas_image = self.canvas.create_image(width//2, height//2, image=self.canvas.photo)
         else:
             self.canvas.configure(scrollregion=(0, 0, image.width, image.height))
-            self.canvas.create_image(0, 0, anchor='nw', image=self.canvas.photo)
+            self.canvas_image = self.canvas.create_image(0, 0, anchor='nw', image=self.canvas.photo)
         self.canvas.xview_moveto(0)
         self.canvas.yview_moveto(0)
+
+    def exposure_view(self):
+        from .raw_quality import brighten
+        gain = {'Neutral': 1., 'Moderate lift': 2., 'Strong lift': 4.}[self.exposure.get()]
+        return brighten(self.neutral_image, gain) if gain > 1. else self.neutral_image
+
+    def update_exposure(self, _=None):
+        if self.neutral_image is not None and self.canvas_image is not None:
+            photo = ImageTk.PhotoImage(self.exposure_view(), master=self.window)
+            self.canvas.itemconfigure(self.canvas_image, image=photo)
+            self.canvas.photo = photo
 
     def wheel(self, event):
         if self.mode == 'actual':

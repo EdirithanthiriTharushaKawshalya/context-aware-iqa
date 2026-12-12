@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 DEFAULT_MODEL = Path(__file__).resolve().parents[1]/"outputs"/"context_fusion_model.pt"
-ASSESSMENT_VERSION = 6
+ASSESSMENT_VERSION = 9
 
 
 def active_model_path(explicit=None):

@@ -8,6 +8,7 @@ from PIL import Image, ImageOps
 import streamlit as st
 
 from src.pipeline import PipelineConfig, PipelineResult
+from src.desktop.image_io import is_raw, read_photo
 from src.visualization.annotator import ImageAnnotator
 from src.ui.data_manager import DataManager
 from src.ui.styles import (
@@ -27,6 +28,7 @@ def render_hero_header():
 def render_sidebar_controls(
     manifest_rows: List[Dict[str, str]],
     project_root: Path,
+    remote_loader=None,
 ) -> Tuple[Optional[Image.Image], Optional[Dict[str, str]], PipelineConfig, Dict[str, bool]]:
     """
     Renders sidebar controls, image selectors, presets, and pipeline configuration.
@@ -114,7 +116,7 @@ def render_sidebar_controls(
                 def format_row(r):
                     img_id = r.get("image_id", "")
                     filename = Path(r.get("file_path", "")).name
-                    label = r.get("expert_score_usability", "")
+                    label = r.get("reference_decision", r.get("expert_score_usability", ""))
                     defect = r.get("local_defect_flag", "None")
                     defect_str = f" | {defect}" if defect and defect != "None" else ""
                     return f"{img_id} ({filename}) [{label}{defect_str}]"
@@ -129,7 +131,7 @@ def render_sidebar_controls(
                         manifest_meta = selected_row
                         rel_path = selected_row.get("file_path", "")
                         full_p = project_root / rel_path
-                        if full_p.is_file():
+                        if selected_row.get("remote_path") or full_p.is_file():
                             selected_image_path = str(full_p)
                         else:
                             st.warning(f"File not found on disk: {rel_path}")
@@ -142,18 +144,23 @@ def render_sidebar_controls(
 
         from src.scene_context import SHOT_TYPES, MOTION_INTENTS
         shot_type = st.selectbox("Shot type", SHOT_TYPES,
-            help="Auto counts people. Choose portrait, couple or group for posed photos requiring visible faces; candid allows profiles and backs.")
+            help="Auto and candid allow people to look away. Choose portrait, couple or group when you expect posed subjects with visible faces.")
         motion_intent = st.selectbox("Motion intent", MOTION_INTENTS,
             help="Choose intentional for long exposure, panning or deliberate movement. Exposure and static-detail checks remain active.")
 
         # 3. Pipeline Configuration Parameters
+        raw_selected = bool(selected_image_path and is_raw(selected_image_path))
+        raw_defaults = PipelineConfig()
         st.markdown("---")
         with st.expander("Pipeline Configuration", expanded=False):
+            if raw_selected:
+                st.caption("RAW assessment uses the desktop defaults and checks detail under shadow lifts.")
             threshold = st.slider(
                 "Decision Threshold (Keep vs Review):",
                 min_value=30.0,
                 max_value=85.0,
-                value=55.0,
+                value=raw_defaults.threshold if raw_selected else 55.0,
+                key="raw_threshold" if raw_selected else None,
                 step=1.0,
                 help="Separation threshold calibrated from Phase 4 ablation experiments.",
             )
@@ -161,7 +168,8 @@ def render_sidebar_controls(
                 "Local Technical Weight (w_local):",
                 min_value=0.0,
                 max_value=1.0,
-                value=0.65,
+                value=raw_defaults.w_local if raw_selected else 0.65,
+                key="raw_local_weight" if raw_selected else None,
                 step=0.05,
             )
             w_global = round(1.0 - w_local, 2)
@@ -184,13 +192,18 @@ def render_sidebar_controls(
         st.markdown("**Visualization Layers**")
         show_subject = st.checkbox("Subject Layer (Cyan)", value=True)
         show_face = st.checkbox("Face Layer (Gold)", value=True)
+        show_labels = st.checkbox("Detection labels", value=True)
 
     # Load PIL image
     raw_img = None
-    if selected_image_path and Path(selected_image_path).is_file():
+    if manifest_meta and manifest_meta.get("remote_path") and remote_loader is not None:
         try:
-            with Image.open(selected_image_path) as source:
-                raw_img = ImageOps.exif_transpose(source).convert("RGB")
+            raw_img = remote_loader(manifest_meta["remote_path"])
+        except Exception:
+            st.error("Could not open this online photo. Check your Hugging Face connection and try again.")
+    elif selected_image_path and Path(selected_image_path).is_file():
+        try:
+            raw_img = read_photo(selected_image_path)
         except Exception as e:
             st.error(f"Error opening image: {e}")
     elif uploaded_image is not None:
@@ -212,6 +225,7 @@ def render_sidebar_controls(
     visual_flags = {
         "show_subject": show_subject,
         "show_face": show_face,
+        "show_labels": show_labels,
     }
 
     return raw_img, manifest_meta, config, visual_flags
@@ -225,12 +239,15 @@ def render_kpi_dashboard(
 ):
     """Renders top row of 4 KPI metrics cards."""
     is_keep = result.classification == "Keep"
-    human_verified = bool(manifest_meta and manifest_meta.get("label_source") == "human" and manifest_meta.get("labeler_id"))
-    gt_label = manifest_meta.get("expert_score_usability", "N/A") if human_verified else "Unverified" if manifest_meta else "Custom"
+    meta = manifest_meta or {}
+    human_verified = meta.get("label_source") == "human" and bool(meta.get("labeler_id"))
+    reference = meta.get("expert_score_usability") if human_verified else meta.get("reference_decision")
+    reference_source = "Photographer label" if human_verified else meta.get("reference_source", "")
+    gt_label = reference or ("Unverified" if manifest_meta else "Custom")
     defect_flag = manifest_meta.get("local_defect_flag", "None") if manifest_meta else "None"
     img_id = manifest_meta.get("image_id", "") if manifest_meta else ""
     baseline_score = baseline_map.get(img_id, "N/A")
-    match_flag = (gt_label == result.classification)
+    match_flag = reference == result.classification if reference in ("Keep", "Review") else None
 
     c1, c2, c3, c4 = st.columns([1.2, 1.2, 1.3, 1.3])
 
@@ -261,9 +278,13 @@ def render_kpi_dashboard(
         )
     with c4:
         st.markdown(
-            render_html_ground_truth(gt_label, match_flag, defect_flag, baseline_score),
+            render_html_ground_truth(gt_label, match_flag, defect_flag, baseline_score, reference_source),
             unsafe_allow_html=True,
         )
+        if meta.get("reference_style"):
+            st.caption(f"Reference style: {meta['reference_style']}")
+        if meta.get("reference_reason"):
+            st.caption(meta["reference_reason"])
 
     st.markdown("<div style='margin-bottom: 16px;'></div>", unsafe_allow_html=True)
 
@@ -276,6 +297,15 @@ def render_visual_inspection(
     """Renders left column visual inspection tabs."""
     st.markdown('<div class="section-header">Visual Semantic Inspection</div>', unsafe_allow_html=True)
 
+    inspection_img = raw_img
+    if raw_img.info.get("raw_render_profile"):
+        from src.desktop.raw_quality import brighten
+
+        gains = {"Neutral": 1., "Moderate lift": 2., "Strong lift": 4.}
+        view = st.radio("RAW inspection exposure", list(gains), horizontal=True)
+        if gains[view] > 1.:
+            inspection_img = brighten(raw_img, gains[view])
+
     tab_annotated, tab_original, tab_crops = st.tabs([
         "Annotated Image",
         "Original Image",
@@ -284,12 +314,14 @@ def render_visual_inspection(
 
     with tab_annotated:
         annotated_img = ImageAnnotator.draw_annotations(
-            raw_img,
+            inspection_img,
             result.localization,
             show_subject=visual_flags.get("show_subject", True),
             show_face=visual_flags.get("show_face", True),
+            compact=True,
+            show_labels=visual_flags.get("show_labels", True),
         )
-        st.image(annotated_img, use_container_width=True)
+        st.image(annotated_img, width="content", output_format="PNG")
 
         leg1, leg2, leg3 = st.columns(3)
         with leg1:
@@ -300,21 +332,21 @@ def render_visual_inspection(
             st.caption(f"Resolution: {raw_img.width} × {raw_img.height}")
 
     with tab_original:
-        st.image(raw_img, use_container_width=True)
+        st.image(raw_img, width="content", output_format="PNG")
 
     with tab_crops:
-        crops = ImageAnnotator.extract_crops(raw_img, result.localization)
+        crops = ImageAnnotator.extract_crops(inspection_img, result.localization)
         crop1, crop2 = st.columns(2)
         with crop1:
             st.markdown("**Subject Body Crop:**")
             if crops.get("subject"):
-                st.image(crops["subject"], use_container_width=True)
+                st.image(crops["subject"], width="content", output_format="PNG")
             else:
                 st.info("No subject isolated.")
         with crop2:
             st.markdown("**Face / Head Crop:**")
             if crops.get("face"):
-                st.image(crops["face"], use_container_width=True)
+                st.image(crops["face"], width="content", output_format="PNG")
             else:
                 st.warning("Face not detected or cropped out.")
 
@@ -337,7 +369,10 @@ def render_score_breakdown(result: PipelineResult, config: PipelineConfig):
         if result.model_evidence and result.classification == "Review":
             with st.expander("Learned evidence toward Review (associations, not confirmed defects)"):
                 st.dataframe(result.model_evidence, use_container_width=True)
-    st.caption(f"Shot: {context.get('shot_type', 'auto')} | Detected people: {context.get('subject_count', 0)} | Motion: {context.get('motion_intent', 'auto')}")
+    shot_label = "auto" if context.get("source") == "inferred" else context.get("shot_type", "auto")
+    face_coverage = "required" if context.get("faces_required") else "optional"
+    st.caption(f"Shot: {shot_label} | People: {context.get('subject_count', 0)} | "
+               f"Face coverage: {face_coverage} | Motion: {context.get('motion_intent', 'auto')}")
     for reason in result.review_reasons:
         st.warning(reason)
     if result.local_features.get("subject_metrics"):
@@ -518,8 +553,10 @@ def render_diagnostics_and_table(
                     "Image ID": img_id,
                     "Burst": r.get("burst_id", ""),
                     "Filename": Path(r.get("file_path", "")).name,
-                    "Recorded Label": r.get("expert_score_usability", ""),
-                    "Label Source": r.get("label_source") or "unverified",
+                    "Reference Label": r.get("reference_decision", r.get("expert_score_usability", "")),
+                    "Label Source": r.get("reference_source") or r.get("label_source") or "unverified",
+                    "Reference Style": r.get("reference_style", ""),
+                    "Reference Reason": r.get("reference_reason", ""),
                     "Defect Flag": r.get("local_defect_flag", "None"),
                     "Baseline BRISQUE": baseline_map.get(img_id, "N/A"),
                 })

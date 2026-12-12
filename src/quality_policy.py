@@ -26,7 +26,7 @@ def apply_policy(base_score, localization, features, context, config):
         score -= motion_penalty
         if context["motion_intent"] == "auto":
             reasons.append("Possible motion blur; confirm whether movement is intentional.")
-    if localization.get("unmatched_face_count", 0):
+    if context["faces_required"] and localization.get("unmatched_face_count", 0):
         reasons.append("Some faces could not be matched to people; subject coverage is incomplete.")
     if context["faces_required"] and any(s.get("possible_head_crop") for s in localization.get("subjects", [])):
         reasons.append("Possible head crop at the image boundary; confirm the intended framing.")

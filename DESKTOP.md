@@ -128,15 +128,14 @@ project records; manual Review decisions and approvals are identified explicitly
 Use `--review-example` with the desktop preview script to capture the reason card
 and both viewer modes using synthetic display decisions.
 
-Dark RAW subject detection and focus measurements use bounded illumination
-compensation (at most a 4x gain). The original rendering still supplies contrast,
-shadow/highlight clipping, and global exposure measurements. This reduces the
-brightness dependence of edge measurements without changing JPEG feature values
-or automatically approving dark images. Genuine blur and exposure problems can
-still require Review. RAW assessment profiles advance to v2, so reopening a saved
-project queues older RAW assessments for analysis while preserving human choices.
-These are engineering corrections to the existing heuristic assessment, rather
-than a new accuracy claim or a substitute for inspecting the photograph.
+Dark RAW focus and motion measurements compare the neutral sensor render with
+bounded shadow lifts. For dark subject regions, the app checks tonal separation,
+checks whether lifted edges are stronger than local noise, and uses focus and
+motion evidence to decide whether a flat preview should weigh less in the score.
+The neutral render still supplies the exposure and clipping measurements. The
+RAW viewer offers Neutral, Moderate lift and Strong lift in both Fit to window
+and 100% mode. These views leave the original file intact. Reopening a project
+queues older RAW assessments under profile v3 while preserving photographer choices.
 
 `python scripts/preview_desktop_design.py` opens a temporary preview and saves
 splash, light/dark workspace, preferences, and tour screenshots under
@@ -420,6 +419,14 @@ Keep the source folder in place. Copy SD-card contents to local storage first.
 Training data is never updated by the desktop application's decisions.
 
 ## Build a Windows distribution
+
+The folder assessment worker reads one photo ahead so decoding and file hashing
+can overlap inference. The CPU path caps library threads and tries face detection
+at a smaller input size for a few large subjects in Auto or Candid. Uncertain
+matches, crowded frames and explicitly posed shots use the standard detector size.
+Focus, exposure and duplicate fingerprints still use the full decoded image.
+The current Windows distribution uses CPU PyTorch. Source installations with a
+CUDA-capable PyTorch runtime and available GPU select that GPU for inference.
 
 ```powershell
 python -m pip install -r requirements-desktop.txt

@@ -44,6 +44,9 @@ class ImageAnnotator:
         localization: Dict[str, Any],
         show_subject: bool = True,
         show_face: bool = True,
+        *,
+        compact: bool = False,
+        show_labels: bool = True,
     ) -> Image.Image:
         """
         Draws bounding boxes and non-overlapping labels on an image copy.
@@ -53,15 +56,25 @@ class ImageAnnotator:
         w, h = img.size
 
         # Crisp proportional line width and font sizing
-        line_w = max(2, int(min(w, h) * 0.003))
-        font_size = max(14, int(min(w, h) * 0.016))
+        line_w = max(1, round(min(w, h) * 0.0015)) if compact else max(2, int(min(w, h) * 0.003))
+        font_size = max(10, round(min(w, h) * 0.013)) if compact else max(14, int(min(w, h) * 0.016))
         font = cls.get_font(font_size)
 
         if "subjects" in localization:
             for subject in localization["subjects"]:
                 annotated = cls.draw_annotations(annotated,
-                    dict(subject, subject_detected=True), show_subject, show_face)
+                    dict(subject, subject_detected=True), show_subject, show_face,
+                    compact=compact, show_labels=show_labels)
             return annotated
+
+        def tag(label, x, edge_y, fill):
+            left, top, right, bottom = draw.textbbox((0, 0), label, font=font)
+            pad_x, pad_y = (max(2, font_size//5), max(1, font_size//8)) if compact else (6, 4)
+            bw, bh = right-left+2*pad_x, bottom-top+2*pad_y
+            x = max(0, min(x, w-bw))
+            y = max(0, min(edge_y-bh, h-bh))
+            draw.rectangle((x, y, x+bw, y+bh), fill=fill)
+            draw.text((x+pad_x-left, y+pad_y-top), label, fill="white", font=font)
 
         # 1. Primary Subject Box
         subj_box = localization.get("subject_bbox")
@@ -73,16 +86,8 @@ class ImageAnnotator:
             # Draw crisp bounding box
             draw.rectangle([sx1, sy1, sx2, sy2], outline=cls.COLOR_SUBJECT, width=line_w)
 
-            # Position Subject tag at BOTTOM-LEFT to avoid colliding with Face tag at top
-            bbox = draw.textbbox((sx1, sy2), subj_label, font=font)
-            bw = bbox[2] - bbox[0] + 12
-            bh = bbox[3] - bbox[1] + 8
-
-            # Place inside or just above bottom boundary
-            tag_y1 = max(0, sy2 - bh)
-            tag_y2 = tag_y1 + bh
-            draw.rectangle([sx1, tag_y1, sx1 + bw, tag_y2], fill="#0e7490")
-            draw.text((sx1 + 6, tag_y1 + 4), subj_label, fill="#ffffff", font=font)
+            if show_labels:
+                tag(subj_label, sx1, sy2, "#0e7490")
 
         # 2. Face / Head Region Box
         face_box = localization.get("face_bbox")
@@ -93,17 +98,11 @@ class ImageAnnotator:
 
             draw.rectangle([fx1, fy1, fx2, fy2], outline=cls.COLOR_FACE, width=line_w)
 
-            # Position Face tag at TOP-LEFT
-            bbox = draw.textbbox((fx1, fy1), face_label, font=font)
-            bw = bbox[2] - bbox[0] + 12
-            bh = bbox[3] - bbox[1] + 8
-            tag_y1 = max(0, fy1 - bh)
-            tag_y2 = tag_y1 + bh
-            draw.rectangle([fx1, tag_y1, fx1 + bw, tag_y2], fill="#b45309")
-            draw.text((fx1 + 6, tag_y1 + 4), face_label, fill="#ffffff", font=font)
+            if show_labels:
+                tag(face_label, fx1, fy1, "#b45309")
 
         # 3. Framing Anomaly Warning Banner (Technical HUD style)
-        if localization.get("framing_anomaly") == "HEAD_CROPPED":
+        if show_labels and localization.get("framing_anomaly") == "HEAD_CROPPED" and not compact:
             warn_msg = "ANOMALY: HEAD_CROPPED (UPPER BOUND OVERFLOW)"
             bbox = draw.textbbox((16, 16), warn_msg, font=font)
             bw = bbox[2] - bbox[0] + 20

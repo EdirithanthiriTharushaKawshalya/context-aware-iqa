@@ -58,7 +58,8 @@ def test_selection_diversity_override_pins_and_shortfall():
         project.selection()
 
 
-def test_analysis_pause_errors_and_resumption(tmp_path):
+@pytest.mark.parametrize("prefetch", [False, True])
+def test_analysis_pause_errors_and_resumption(tmp_path, prefetch):
     project = collection(tmp_path)
     (Path(project.source) / 'two.jpg').write_bytes(b'corrupt')
     stop = threading.Event()
@@ -68,10 +69,10 @@ def test_analysis_pause_errors_and_resumption(tmp_path):
     def pause(photo):
         calls.append(photo.relative)
         stop.set()
-    project.analyze(pipeline, None, stop, pause)
+    project.analyze(pipeline, None, stop, pause, prefetch=prefetch)
     assert len(calls) == 1
     stop.clear()
-    project.analyze(pipeline, None, stop, lambda p: calls.append(p.relative))
+    project.analyze(pipeline, None, stop, lambda p: calls.append(p.relative), prefetch=prefetch)
     assert len(calls) == 4
     assert next(p for p in project.photos if p.relative == 'two.jpg').status == 'Error'
     assert all(p.status != 'Pending' for p in project.photos)

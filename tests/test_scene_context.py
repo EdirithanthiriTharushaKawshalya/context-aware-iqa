@@ -49,6 +49,35 @@ def test_other_person_face_is_not_assigned_to_primary():
     assert not loc["face_detected"]
 
 
+@pytest.mark.parametrize("confident,expected_sizes", [(True, [960]), (False, [960, 1600])])
+def test_desktop_face_probe_retries_if_the_subject_is_unmatched(confident, expected_sizes):
+    localizer = SemanticLocalizer.__new__(SemanticLocalizer)
+    localizer.adaptive_face_size = True
+    sizes = []
+
+    def detect(view):
+        sizes.append(max(view.shape[:2]))
+        return [[300, 140, 380, 230, .99 if confident else .65]]
+
+    localizer._detect_faces(SimpleNamespace(detect_faces=detect),
+                            np.zeros((1200, 1800, 3), dtype=np.uint8),
+                            [{"subject_bbox": [400, 100, 900, 1100]}])
+    assert sizes == expected_sizes
+
+
+def test_person_input_reduction_matches_detector_bilinear_grid():
+    localizer = SemanticLocalizer.__new__(SemanticLocalizer)
+    localizer.device = torch.device("cpu")
+    localizer.channels_last = True
+    localizer._subject_detector = SimpleNamespace(transform=SimpleNamespace(fixed_size=(32, 48)))
+    pixels = np.random.default_rng(7).integers(0, 256, (93, 117, 3), dtype=np.uint8)
+    reduced, scale = localizer._person_tensor(Image.fromarray(pixels))
+    full = torch.from_numpy(pixels).permute(2, 0, 1)[None].float() / 255.
+    expected = torch.nn.functional.interpolate(full, size=(48, 32), mode="bilinear", align_corners=False)
+    assert torch.allclose(reduced, expected, rtol=0, atol=1e-5)
+    assert scale == (117/32, 93/48)
+
+
 def test_detail_ignores_incidental_people_for_local_score():
     image = Image.new("RGB", (200,200), "gray")
     loc = localizer_for(1).localize(image)
@@ -85,6 +114,17 @@ def test_posed_missing_face_requires_review():
     result = pipeline_for(2, False).run(Image.new("RGB", (200,200)), PipelineConfig(shot_type="couple"))
     assert result.classification == "Review"
     assert result.review_reasons
+
+
+@pytest.mark.parametrize("shot_type,decision", [("auto", "Keep"), ("candid", "Keep"), ("group", "Review")])
+def test_unmatched_face_only_blocks_a_posed_photo(shot_type, decision):
+    pipeline = pipeline_for(3)
+    localizer = pipeline.localizer
+    original = localizer.localize
+    localizer.localize = lambda image: {**original(image), "unmatched_face_count": 1}
+    result = pipeline.run(Image.new("RGB", (200,200)), PipelineConfig(shot_type=shot_type))
+    assert result.classification == decision
+    assert any("coverage is incomplete" in reason for reason in result.review_reasons) == (shot_type == "group")
 
 
 def test_intentional_motion_avoids_motion_penalty():

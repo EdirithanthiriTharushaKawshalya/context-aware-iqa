@@ -13,7 +13,7 @@ import torch
 from src.scene_context import SHOT_TYPES, MOTION_INTENTS
 from src.model_registry import DEFAULT_MODEL
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 FEATURE_NAMES = (
     "subject_sharpness", "face_sharpness", "face_tenengrad", "subject_motion", "body_motion",
     "background_motion", "background_detail", "subject_background_separation",
@@ -23,12 +23,16 @@ FEATURE_NAMES = (
     "weakest_subject_score", "subject_count",
     "global_sharpness",
 ) + tuple("shot_" + s for s in SHOT_TYPES if s != "auto") + tuple("motion_" + s for s in MOTION_INTENTS)
+FORMAT_FEATURES = ("format_raw", "format_jpeg")
+RAW_GLOBAL_EXPOSURE = ("raw_global_highlight_clipping", "raw_global_shadow_clipping")
+RAW_SUBJECT_EXPOSURE = ("raw_subject_highlight_clipping", "raw_subject_shadow_clipping")
+FEATURE_NAMES += FORMAT_FEATURES + RAW_GLOBAL_EXPOSURE + RAW_SUBJECT_EXPOSURE
 
 
 def missing_evidence_reasons(localization, features):
     context = localization.get("assessment_context", {})
     reasons = list(context.get("review_reasons", []))
-    if localization.get("unmatched_face_count", 0):
+    if context.get("faces_required") and localization.get("unmatched_face_count", 0):
         reasons.append("Some faces could not be matched to people; subject coverage is incomplete.")
     if context.get("faces_required") and (not features.get("assessable_face_count") or
                                           features.get("unassessable_subject_count", 0)):
@@ -65,6 +69,14 @@ def feature_vector(entry):
     ]
     values += [float(context.get("shot_type") == s) for s in SHOT_TYPES if s != "auto"]
     values += [float(context.get("motion_intent", "auto") == s) for s in MOTION_INTENTS]
+    source_format = context.get("source_format")
+    is_raw = float(source_format == "raw")
+    # Interaction terms let a linear classifier learn distinct RAW exposure weights.
+    values.extend((is_raw, float(source_format == "jpeg"),
+                   is_raw * number(gf, "highlight_clipping_ratio"),
+                   is_raw * number(gf, "shadow_underexposure_ratio"),
+                   is_raw * number(lf, "subject_highlight_clipping"),
+                   is_raw * number(lf, "subject_shadow_clipping")))
     vector = np.asarray(values, dtype=np.float32)
     if not np.isfinite(vector).all():
         raise ValueError("Invalid feature vector")
@@ -94,8 +106,10 @@ class ContextClassifier:
             raise ValueError("Unsupported classifier type or input mode")
         self.model_type, self.input_mode, self.encoder = model_type, input_mode, encoder
         global_names = {"global_sharpness", "global_contrast", "global_highlight_clipping", "global_shadow_clipping"}
+        global_names.update(RAW_GLOBAL_EXPOSURE)
         combined_names = {"background_motion", "background_detail", "subject_background_separation"}
         context_names = {n for n in FEATURE_NAMES if n.startswith(("shot_", "motion_"))}
+        context_names.update(FORMAT_FEATURES)
         selected = set(FEATURE_NAMES)
         if input_mode == "global":
             selected = global_names | context_names

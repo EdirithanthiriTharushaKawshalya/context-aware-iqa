@@ -397,21 +397,57 @@ class Project:
         self.save(project_file)
         return report
 
-    def analyze(self, pipeline, config, stop, progress, before_photo=None):
+    def _read_assessment_input(self, photo):
+        import hashlib
+        from .duplicates import capture_metadata
+
+        path = self.path_for(photo)
+        original = path.stat()
+        image = read_photo(path)
+        with path.open('rb') as handle:
+            digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+        current = path.stat()
+        if (current.st_size, current.st_mtime_ns) != (original.st_size, original.st_mtime_ns):
+            raise ValueError('Source changed during decoding. Rescan before assessing this photo.')
+        return image, capture_metadata(image.getexif()), digest
+
+    def _assessment_inputs(self, stop, prefetch):
+        pending = (photo for photo in self.photos if not photo.recycled and photo.status == 'Pending')
+        if not prefetch:
+            for photo in pending:
+                yield photo, None
+            return
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        # One reader overlaps disk, RAW decoding and hashing with inference.
+        # At most the current photo and one read-ahead photo are in memory.
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix='photo-reader') as reader:
+            photo = next(pending, None)
+            if photo is None or stop.is_set():
+                return
+            future = reader.submit(self._read_assessment_input, photo)
+            while photo is not None and not stop.is_set():
+                next_photo = next(pending, None)
+                upcoming = reader.submit(self._read_assessment_input, next_photo) if next_photo else None
+                yield photo, future
+                photo, future = next_photo, upcoming
+            if future is not None:
+                future.cancel()
+
+    def analyze(self, pipeline, config, stop, progress, before_photo=None, *, prefetch=False):
         """Called by a worker. Completed records can be saved after each callback."""
-        for photo in self.photos:
+        for photo, pending_input in self._assessment_inputs(stop, prefetch):
             if stop.is_set():
                 break
-            if photo.recycled or photo.status != 'Pending':
-                continue
             if before_photo is not None:
                 before_photo(photo)
+            image = None
             try:
                 path = self.path_for(photo)
                 photo.render_profile = RAW_RENDER_PROFILE if is_raw(path) else ''
-                from .duplicates import capture_metadata
-                image = read_photo(path)
-                metadata = capture_metadata(image.getexif())
+                image, metadata, digest = (pending_input.result() if pending_input is not None
+                                           else self._read_assessment_input(photo))
                 result = pipeline.run(image, config)
                 if not math.isfinite(result.unified_score):
                     raise ValueError('Assessment returned an invalid score.')
@@ -433,12 +469,12 @@ class Project:
                 if is_raw(path):
                     photo.reasons.append('RAW assessment uses a neutral rendering without automatic brightening. Lightroom/XMP edits are not applied.')
                     if getattr(result, 'local_features', {}).get('raw_focus_gain', 1.) > 1:
-                        photo.reasons.append('RAW focus was checked with limited brightness compensation. Exposure and clipping still use the original rendering.')
+                        photo.reasons.append('RAW focus was compared across neutral and lifted views. Exposure and clipping measurements use the neutral view.')
                 if getattr(result, 'probability_keep', None) is not None:
                     photo.reasons.append(f'Learned Keep score: {result.unified_score:.1f}/100; threshold: {result.decision_threshold:.1f}.')
                 if photo.status == 'Review' and not photo.reasons:
                     photo.reasons = ['Quality score is below the Keep threshold.']
-                self.describe_duplicates(photo,image,metadata,getattr(result,'localization',{}))
+                self.describe_duplicates(photo,image,metadata,getattr(result,'localization',{}),file_sha256=digest)
                 records = getattr(result,'local_features',{}).get('subject_metrics',[])
                 details = [r['local_technical_score'] for r in records if r.get('face_assessable')]
                 photo.burst_detail_score = min(details) if details else photo.technical_score
@@ -447,15 +483,19 @@ class Project:
                 photo.status = 'Error'
                 photo.reasons = [str(exc)]
                 photo.review_reasons = [str(exc)]
+            finally:
+                if image is not None:
+                    image.close()
             progress(photo)
         self.update_duplicate_groups()
 
-    def describe_duplicates(self, photo, image, metadata, localization=None):
+    def describe_duplicates(self, photo, image, metadata, localization=None, *, file_sha256=None):
         import hashlib
         from .duplicates import describe
-        with self.path_for(photo).open('rb') as handle:
-            digest = hashlib.file_digest(handle,'sha256').hexdigest()
-        photo.duplicate_features = describe(image,localization,metadata,digest)
+        if file_sha256 is None:
+            with self.path_for(photo).open('rb') as handle:
+                file_sha256 = hashlib.file_digest(handle,'sha256').hexdigest()
+        photo.duplicate_features = describe(image,localization,metadata,file_sha256)
         photo.signature = photo.duplicate_features['phash']
 
     def refresh_duplicate_fingerprints(self, progress=None, before_photo=None):

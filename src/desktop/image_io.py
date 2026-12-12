@@ -13,7 +13,7 @@ from PIL.TiffImagePlugin import IFDRational
 SUPPORTED = {'.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp', '.webp'}
 RAW = {'.arw', '.sr2', '.srf', '.cr2', '.cr3', '.crw', '.nef', '.nrw',
        '.dng', '.orf', '.raf', '.rw2', '.rwl', '.pef', '.srw', '.mrw'}
-RAW_RENDER_PROFILE = 'libraw-srgb-camera-wb-no-auto-bright-raw-focus-v2'
+RAW_RENDER_PROFILE = 'libraw-srgb-camera-wb-no-auto-bright-raw-focus-v3'
 _RAW_RENDER_SLOT = threading.BoundedSemaphore(1)
 _FLIP_ORIENTATION = {0: 1, 3: 3, 5: 8, 6: 6}
 
@@ -160,7 +160,9 @@ def read_photo(path, size=None, *, thumbnail=False):
         if size is not None:
             orientation = original.getexif().get(274, 1)
             original.draft('RGB', size[::-1] if orientation in (5, 6, 7, 8) else size)
-        image = ImageOps.exif_transpose(original).convert('RGB')
+        ImageOps.exif_transpose(original, in_place=True)
+        image = original.convert('RGB')
+        image.info['source_format'] = 'jpeg' if original.format == 'JPEG' else 'other'
         if size is not None:
             image.thumbnail(size, Image.Resampling.LANCZOS)
         return image

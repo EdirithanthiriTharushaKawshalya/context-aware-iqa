@@ -60,6 +60,75 @@ def test_real_sensor_decode_and_full_resolution_inspection_preserve_source(dng):
     renamed.rename(dng)
 
 
+def test_training_extracts_raw_format_and_exposure_features(dng):
+    from scripts.train_context_classifier import extract_rows
+    from src.context_classifier import FEATURE_NAMES, feature_vector
+    from src.pipeline import Phase4Pipeline
+
+    localizer = SimpleNamespace(localize=lambda _: {"person_detector_status": "ok"})
+    assessor = Phase4Pipeline(localizer=localizer)
+    rows = [{"absolute_path": str(dng), "image_id": "raw", "shot_type": "auto", "motion_intent": "auto"}]
+    entries, _ = extract_rows(rows, assessor)
+    entry = entries[0]
+    assert entry["localization"]["assessment_context"]["source_format"] == "raw"
+    assert "raw_focus_gain" in entry["local_features"]
+    values = dict(zip(FEATURE_NAMES, feature_vector(entry)))
+    assert values["format_raw"] == 1
+    assert values["format_jpeg"] == 0
+    assert values["raw_global_shadow_clipping"] == values["global_shadow_clipping"]
+
+
+def test_dark_raw_focus_compares_lifted_views_and_preserves_neutral_pixels():
+    from src.desktop.raw_quality import RawFocusExtractor
+
+    image = Image.fromarray(np.tile([4, 20], (64, 32)).astype(np.uint8)).convert("RGB")
+    image.info["raw_render_profile"] = image_io.RAW_RENDER_PROFILE
+    original = image.tobytes()
+    extractor = RawFocusExtractor()
+    raw = extractor.extract(image, {})
+    image.info.clear()
+    raster = extractor.extract(image, {})
+    assert raw["raw_focus_gain"] > 1
+    assert raw["subject_sharpness"] > raster["subject_sharpness"]
+    assert raw["subject_shadow_clipping"] == raster["subject_shadow_clipping"]
+    assert image.tobytes() == original
+
+
+def test_recoverable_raw_shadows_raise_score_without_changing_jpeg_policy():
+    from src.pipeline import Phase4Pipeline, PipelineConfig
+
+    pattern = np.tile(np.where(np.arange(256) % 16 < 8, 10, 48), (256, 1)).astype(np.uint8)
+    image = Image.fromarray(pattern).convert("RGB")
+    local = {"local_technical_score": 70., "face_present": False, "raw_focus_gain": 2.,
+             "motion_blur_metric": .1}
+    global_features = {"global_context_score": 10., "shadow_underexposure_ratio": 0.}
+    pipeline = Phase4Pipeline(
+        localizer=SimpleNamespace(localize=lambda _: {"person_detector_status": "ok"}),
+        local_extractor=SimpleNamespace(extract=lambda *_: local),
+        global_extractor=SimpleNamespace(extract=lambda *_: global_features),
+    )
+    config = PipelineConfig(decision_mode="rules")
+    image.info["source_format"] = "jpeg"
+    jpeg = pipeline.run(image, config)
+    image.info["raw_render_profile"] = image_io.RAW_RENDER_PROFILE
+    raw = pipeline.run(image, config)
+    uniform = Image.new("RGB", image.size, (20, 20, 20))
+    uniform.info["raw_render_profile"] = image_io.RAW_RENDER_PROFILE
+    flat_raw = pipeline.run(uniform, config)
+
+    assert jpeg.classification == "Review"
+    assert "raw_shadow_detail" not in jpeg.assessment_context
+    assert raw.classification == "Keep"
+    assert raw.assessment_context["raw_shadow_detail"]["recoverable"]
+    assert raw.global_features == jpeg.global_features
+    assert flat_raw.classification == "Review"
+    assert not flat_raw.assessment_context["raw_shadow_detail"]["recoverable"]
+    local["motion_blur_metric"] = .65
+    motion_raw = pipeline.run(image, config)
+    assert motion_raw.classification == "Review"
+    assert not motion_raw.assessment_context["raw_shadow_detail"]["recoverable"]
+
+
 @pytest.mark.parametrize('already_rotated', [False, True])
 def test_embedded_preview_is_fast_and_oriented_once(dng, monkeypatch, already_rotated):
     embedded = Image.new('RGB', (60, 100) if already_rotated else (100, 60), 'blue')

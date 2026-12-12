@@ -126,6 +126,54 @@ creative photos. The current annotation sheet still needs human judgments.
 
 ### Independent annotation guide
 
+For a new RAW batch, copy the original camera files into one folder per event
+under `data/raw/` and add one row per photo to `dataset_manifest.csv`. Use unique
+image IDs, the same event ID for the entire shoot, and the actual rights status.
+Create a new sheet with `scripts/prepare_human_labels.py --output <new-sheet.csv>`
+and point `CONTEXT_IQA_LABELS` at it when starting the labeling screen.
+
+RAW labeling offers neutral, moderately lifted and stronger lifted views. The
+desktop and training pipeline also compare detail across bounded lifts for dark
+RAW crops, while exposure measurements use the neutral sensor render. For RAW,
+label Keep when you would carry the capture into editing for delivery. Record
+deliberate lighting separately from accidental shake or unintended focus loss.
+
+To collect provisional decisions on selected events, run this from the project
+root and select a fresh output file for each batch.
+
+```powershell
+python scripts/assess_photographic_candidates.py --manifest outputs/human_labels_raw_round1.csv --event event_10_birthday --event event_11_birthday --max-side 1280 --threads 2 --output outputs/raw_round1_assisted_evidence.jsonl
+```
+
+The export includes decisions, source hashes and focus evidence. Use it to
+prioritize culling and review. For the independent research run, collect blind
+photographer labels for complete event partitions before viewing suggestions on
+those events. The trainer requires Keep and Review in each of train, validation
+and test. Use three independent RAW events to cover RAW in all three partitions.
+
+The project's optional cloud sync targets Hugging Face Datasets. Confirm consent for
+hosting, open the existing Dataset's **Files and versions** tab, and check its
+visibility and folder layout. For the layout used by `scripts/hf_sync.py`, each
+event folder sits at the dataset repository root. You can upload just the new
+events with the Hugging Face CLI, then store the inventory and annotation CSVs
+under distinct names. Use the existing layout if it differs from this example.
+
+```powershell
+python -m pip install -U huggingface_hub
+hf auth login
+$datasetRepo = 'your-account/your-dataset'
+hf upload $datasetRepo data/raw/event_10_birthday event_10_birthday --repo-type dataset
+hf upload $datasetRepo data/raw/event_11_birthday event_11_birthday --repo-type dataset
+hf upload $datasetRepo dataset_manifest.csv manifests/dataset_manifest.csv --repo-type dataset
+hf upload $datasetRepo outputs/raw_round1_assisted_labels.csv manifests/raw_round1_assisted_labels.csv --repo-type dataset
+```
+
+The repository's [sync script](scripts/hf_sync.py) can download the dataset to
+`data/raw/` on another training machine. Keep annotation CSVs versioned with
+their source files so each run can be reproduced. For Hugging Face account and CLI setup,
+see the [dataset upload guide](https://huggingface.co/docs/hub/datasets-adding)
+and [CLI upload guide](https://huggingface.co/docs/huggingface_hub/guides/cli#hf-upload).
+
 Create the blind CSV with `python scripts/prepare_human_labels.py`. A starter
 sheet is provided at `outputs/human_labels.csv`; previous pipeline predictions
 are deliberately absent. The command refuses to overwrite existing annotations.
@@ -212,6 +260,24 @@ and confirmation can still remove an unprotected photo. No originals are moved
 merely because a model returned Review.
 
 ### Train, evaluate and use
+
+Add `--online-data` to either training command when some labelled originals are
+archived locally. The scripts use available local files and fetch missing rows
+from a single revision of the private Hugging Face dataset into a temporary
+directory for that run. The CSV paths and duplicate/content audits still apply.
+Sign in with `hf auth login` to access the private dataset.
+
+The assisted experiment uses its own manifest and protocol. It measures
+agreement with proposed and historical labels on separate events. Its checkpoint
+stays outside the desktop's independent-label activation path.
+
+```powershell
+python scripts/train_context_classifier.py --assisted-labels --max-side 800 --workers 5 --evaluate-test --manifest outputs/raw_round1_experiment_labels.csv --output-model outputs/raw_round1_candidate.pt --report-json outputs/raw_round1_evaluation.json
+```
+
+This run trains on RAW Event 10 and JPEG Events 5 and 8, selects its threshold on
+JPEG Event 4 and then evaluates on RAW Event 11 and JPEG Event 6. The separate
+manifest records AI and historical provenance. One unreadable RAW is excluded.
 
 ```powershell
 python scripts/train_context_classifier.py --manifest outputs/human_labels.csv

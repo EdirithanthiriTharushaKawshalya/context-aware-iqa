@@ -44,6 +44,19 @@ class DataManager:
         return baselines
 
     @staticmethod
+    def apply_dashboard_references(rows: List[Dict[str, str]], reference_path: Path):
+        references = {
+            (row["image_id"], row["file_path"]): row
+            for row in DataManager.load_manifest(reference_path)
+        }
+        for row in rows:
+            if row.get("label_source") == "human" and row.get("labeler_id"):
+                continue
+            reference = references.get((row.get("image_id"), row.get("file_path")))
+            if reference and reference["reference_decision"] in ("Keep", "Review"):
+                row.update(reference)
+
+    @staticmethod
     def get_event_options(rows: List[Dict[str, str]]) -> List[Tuple[str, int]]:
         """Derives distinct event IDs (with photo counts) from manifest rows, in first-seen order."""
         counts: Dict[str, int] = {}
@@ -70,9 +83,9 @@ class DataManager:
             filtered = [r for r in filtered if r.get("event_id") == event_option]
 
         if filter_option == "Keep / Usable Portraits":
-            return [r for r in filtered if r.get("expert_score_usability") == "Keep"]
+            return [r for r in filtered if r.get("reference_decision", r.get("expert_score_usability")) == "Keep"]
         elif filter_option == "Review / Flagged Photos":
-            return [r for r in filtered if r.get("expert_score_usability") == "Review"]
+            return [r for r in filtered if r.get("reference_decision", r.get("expert_score_usability")) == "Review"]
         elif filter_option == "Motion Blur Defects":
             return [r for r in filtered if "Motion Blur" in r.get("local_defect_flag", "")]
         elif filter_option == "Turned Away Faces":

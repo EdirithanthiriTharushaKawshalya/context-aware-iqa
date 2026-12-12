@@ -90,16 +90,16 @@ def test_learned_keep_does_not_hide_missing_detector_evidence(tmp_path):
     assert any("unavailable" in reason for reason in result.review_reasons)
 
 
-def test_learned_keep_requires_review_when_faces_have_no_assessed_person(tmp_path):
+@pytest.mark.parametrize("shot_type,decision", [("auto", "Keep"), ("candid", "Keep"), ("portrait", "Review")])
+def test_learned_face_coverage_gate_requires_a_posed_shot(tmp_path, shot_type, decision):
     path = tmp_path/"model.pt"
     save_constant_model(path)
     sample = entry(500.)
     sample["localization"]["unmatched_face_count"] = 2
-    result = pipeline_for(sample).run(Image.new("RGB", (100,100)), PipelineConfig(model_path=str(path)))
+    result = pipeline_for(sample).run(Image.new("RGB", (100,100)), PipelineConfig(model_path=str(path), shot_type=shot_type))
     assert result.probability_keep > .9
-    assert result.classification == "Review"
-    assert result.decision_source == "learned_with_evidence_check"
-    assert any("coverage is incomplete" in reason for reason in result.review_reasons)
+    assert result.classification == decision
+    assert any("coverage is incomplete" in reason for reason in result.review_reasons) == (shot_type == "portrait")
 
 
 @pytest.mark.parametrize("fingerprint", [None, "outdated-implementation"])
@@ -137,7 +137,9 @@ def test_model_compatibility_works_with_bundled_implementation_files(tmp_path, m
     bundle.mkdir(parents=True)
     source = Path(training_data.__file__).parent
     for name in training_data.IMPLEMENTATION_FILES:
-        (bundle/name).write_bytes((source/name).read_bytes())
+        destination = bundle/name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes((source/name).read_bytes())
     monkeypatch.setattr(training_data, "__file__", str(bundle/"training_data.py"))
     pipeline = pipeline_for(entry(500.))
     config = PipelineConfig(model_path=str(path))
@@ -218,6 +220,54 @@ def test_human_partitions_and_provenance_enforced(tmp_path):
     bad = write_manifest(tmp_path, lambda rows: rows[0].update(label_source="pipeline"))
     with pytest.raises(ValueError, match="independent human"):
         load_human_partitions(bad, tmp_path)
+
+
+def test_assisted_partitions_require_explicit_opt_in(tmp_path):
+    def set_sources(rows):
+        for row in rows:
+            row["label_source"] = "ai_assisted" if row["split_category"] == "train" else "legacy_unverified"
+
+    path = write_manifest(tmp_path, set_sources)
+    with pytest.raises(ValueError, match="independent human"):
+        load_human_partitions(path, tmp_path)
+    partitions = load_human_partitions(path, tmp_path, assisted=True)
+    assert {row["label_source"] for row in partitions["train"]} == {"ai_assisted"}
+    assert {row["label_source"] for row in partitions["test"]} == {"legacy_unverified"}
+
+
+def test_training_resolves_an_archived_photo_for_one_run(tmp_path, monkeypatch):
+    from pathlib import Path
+    from src.training_data import training_partitions
+    from src.ui import online_dataset
+
+    file_path = "data/raw/event_05_birthday/burst_02/archived.jpg"
+    manifest = write_manifest(tmp_path, lambda rows: rows[0].update(file_path=file_path))
+    remote_path = "event_05_birthday/burst_02/archived.jpg"
+    monkeypatch.setattr(online_dataset, "remote_inventory", lambda: ("frozen-revision", [remote_path]))
+    requests = []
+
+    def download(path, revision, destination):
+        requests.append((path, revision))
+        Image.new("RGB", (10, 10), "red").save(destination)
+
+    monkeypatch.setattr(online_dataset, "download_remote_photo", download)
+    with training_partitions(manifest, tmp_path, online=True) as partitions:
+        resolved = Path(partitions["train"][0]["absolute_path"])
+        assert resolved.is_file()
+        assert Path(partitions["train"][1]["absolute_path"]).parent == tmp_path
+    assert requests == [(remote_path, "frozen-revision")]
+    assert not resolved.exists()
+    assert not (tmp_path/file_path).exists()
+
+
+def test_synthetic_examples_are_training_only(tmp_path):
+    def set_sources(rows):
+        for row in rows:
+            row["label_source"] = "synthetic" if row["split_category"] == "test" else "ai_assisted"
+
+    path = write_manifest(tmp_path, set_sources)
+    with pytest.raises(ValueError, match="synthetic examples may only be used for training"):
+        load_human_partitions(path, tmp_path, assisted=True)
 
 
 def test_whole_events_cannot_leak_across_splits(tmp_path):

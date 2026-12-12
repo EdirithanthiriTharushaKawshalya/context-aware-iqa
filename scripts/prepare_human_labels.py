@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FIELDS = ["image_id", "file_path", "event_id", "burst_id", "rights_status", "split_category",
           "shot_type", "motion_intent", "label_source", "labeler_id", "expert_score_usability",
-          "review_reason", "creative_notes", "creative_style"]
+          "review_reason", "creative_notes", "creative_style", "shake_label"]
 
 
 def main():

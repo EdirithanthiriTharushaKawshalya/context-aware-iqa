@@ -109,8 +109,9 @@ class Phase4Pipeline:
         local_extractor: Optional[LocalFeatureExtractor] = None,
         global_extractor: Optional[GlobalFeatureExtractor] = None,
     ):
-        self.localizer = localizer or SemanticLocalizer()
-        self.local_extractor = local_extractor or LocalFeatureExtractor()
+        from src.desktop.raw_quality import RawAwareLocalizer, RawFocusExtractor
+        self.localizer = localizer if localizer is not None else RawAwareLocalizer(SemanticLocalizer())
+        self.local_extractor = local_extractor if local_extractor is not None else RawFocusExtractor()
         self.global_extractor = global_extractor or GlobalFeatureExtractor()
         self._classifier_cache = None
 
@@ -152,13 +153,18 @@ class Phase4Pipeline:
         if config.decision_mode not in ("auto", "rules", "learned"):
             raise ValueError("Unsupported decision_mode")
 
-        rgb_img = ImageOps.exif_transpose(img).convert("RGB")
+        orientation = img.getexif().get(274, 1)
+        rgb_img = img if img.mode == "RGB" and orientation not in (2, 3, 4, 5, 6, 7, 8) else ImageOps.exif_transpose(img).convert("RGB")
 
         # 1. Semantic Localization
         loc = self.localizer.localize(rgb_img)
 
         context = resolve_context(loc, config.shot_type, config.motion_intent)
         loc["assessment_context"] = context
+        context["source_format"] = (
+            "raw" if img.info.get("raw_render_profile")
+            else img.info.get("source_format", "jpeg" if img.format == "JPEG" else "other")
+        )
         review_reasons = list(context["review_reasons"])
 
         # 2. Local Technical Features
@@ -177,6 +183,11 @@ class Phase4Pipeline:
         intent = inspect_photographic_intent(rgb_img, loc, local_feat, global_feat, exposure_time)
         context["photographic_profiles"] = intent["profiles"]
         context["silhouette_supported"] = intent["supported_silhouette"]
+        raw_detail = None
+        if context["source_format"] == "raw" and local_feat.get("raw_focus_gain", 1.) > 1.:
+            from src.desktop.raw_quality import inspect_shadow_detail
+            raw_detail = inspect_shadow_detail(rgb_img, loc, local_feat, global_feat, config.motion_thresh)
+            context["raw_shadow_detail"] = raw_detail
 
         # 4. Multimodal Fusion & Defect Penalties
         s_local = float(local_feat["local_technical_score"])
@@ -190,6 +201,11 @@ class Phase4Pipeline:
             s_global = min(100., s_global + max(0., (global_feat.get("shadow_underexposure_ratio", 0)-.08)*40))
         if intent["separated_background_blur"]:
             s_global = max(s_global, s_local-10.)
+        if raw_detail and raw_detail["recoverable"]:
+            # Give a flat preview less weight when subject detail supports it.
+            # The adjustment stops at the measured local quality.
+            s_global = max(s_global, s_local)
+            intent["notes"].append("Lifted RAW views show usable detail in dark regions. Exposure and clipping measurements use the neutral view.")
         has_face = bool(local_feat["face_present"])
         base_score = (config.w_local * s_local) + (config.w_global * s_global)
 
@@ -206,6 +222,9 @@ class Phase4Pipeline:
         else:
             unified_score, face_penalty_pts, motion_penalty_pts, review_reasons = apply_policy(
                 base_score, loc, local_feat, context, config)
+            if (raw_detail and raw_detail["dark_regions"] > raw_detail["usable_regions"]
+                    and not intent["supported_silhouette"]):
+                review_reasons.append("Some dark RAW regions have limited detail after lifting. Inspect focus and exposure at 100%.")
 
         total_defect_penalty = round(base_score - unified_score, 2)
         classification = "Keep" if unified_score >= config.threshold else "Review"
@@ -216,6 +235,8 @@ class Phase4Pipeline:
         decision_source, probability_keep = "rules", None
         decision_threshold = config.threshold
         notes, model_evidence, model_identifier = list(intent["notes"]), [], ""
+        if loc.get("unmatched_face_count", 0) and not context["faces_required"]:
+            notes.append("Some faces could not be matched to people. Face coverage is optional for this shot setting.")
         if intent["supported_silhouette"]:
             notes.append("Rules assess silhouette contour separation instead of requiring illuminated facial texture. This is an automated hypothesis.")
         creative_style, creative_probability = "Unknown", None
@@ -257,7 +278,8 @@ class Phase4Pipeline:
                 review_reasons.append("Directional blur is present in the assessed subject/detail region.")
             if local_feat.get("subject_highlight_clipping", 0.) > .15:
                 review_reasons.append("Substantial highlight clipping in the assessed subject/detail region.")
-            if local_feat.get("subject_shadow_clipping", 0.) > .15 and not intent["supported_silhouette"]:
+            if (local_feat.get("subject_shadow_clipping", 0.) > .15 and not intent["supported_silhouette"]
+                    and not (raw_detail and raw_detail["recoverable"])):
                 review_reasons.append("Substantial shadow clipping in the assessed subject/detail region.")
             if not review_reasons:
                 review_reasons.append("Combined technical evidence is below the Keep threshold; inspect focus, exposure and contrast.")
