@@ -42,7 +42,8 @@ def assess_project(connection, data):
         connection.send(('stage', 'Scanning for new or changed photos…'))
         project.scan()
         from src.model_registry import engine_signature
-        project.prepare_assessment(engine_signature(project.shot_type, project.motion_intent))
+        project.prepare_assessment(engine_signature(project.shot_type, project.motion_intent,
+                                                    quick_cull=project.quick_cull))
         connection.send(('engine_inventory', {'signature': project.assessment_signature,
                                               'photos': [asdict(photo) for photo in project.photos]}))
         if any(photo.status == 'Pending' and not photo.recycled for photo in project.photos):

@@ -58,15 +58,18 @@ def _unpack(text, shape):
     return array
 
 
-def describe(image, localization=None, metadata=None, file_sha256=''):
+def describe(image, localization=None, metadata=None, file_sha256='', *, full_pixels=True):
     """Input is already EXIF-oriented RGB. Store bounded visual fingerprints."""
     gray = np.asarray(image.convert('L').resize((32,32), Image.Resampling.LANCZOS))
     color = np.asarray(image.resize((16,16), Image.Resampling.LANCZOS))
     frequency = (_DCT @ gray.astype(np.float64) @ _DCT.T)[:8,:8].reshape(-1)
     bits = frequency > np.median(frequency[1:])
     bits[0] = False
-    pixel_hash = hashlib.sha256(f'{image.width}x{image.height}:RGB:'.encode())
-    pixel_hash.update(image.tobytes())
+    pixels_sha256 = ''
+    if full_pixels:
+        pixel_hash = hashlib.sha256(f'{image.width}x{image.height}:RGB:'.encode())
+        pixel_hash.update(image.tobytes())
+        pixels_sha256 = pixel_hash.hexdigest()
     subjects = []
     localization = localization or {}
     people = localization.get('subjects') if localization.get('person_detector_status') not in ('unavailable','failed') else None
@@ -82,7 +85,7 @@ def describe(image, localization=None, metadata=None, file_sha256=''):
                          'color': _pack(np.asarray(image.crop((x1,y1,x2,y2)).resize((8,8), Image.Resampling.LANCZOS)))})
     subjects.sort(key=lambda record: (record['box'][0],record['box'][1]))
     return dict(metadata or {}, version=VERSION, file_sha256=file_sha256,
-                pixels_sha256=pixel_hash.hexdigest(), aspect=image.width/image.height,
+                pixels_sha256=pixels_sha256, aspect=image.width/image.height,
                 phash=f'{sum(int(value)<<i for i,value in enumerate(bits)):016x}',
                 gray=_pack(gray), color=_pack(color), texture=float(gray.std()),
                 subject_count=len(people) if people is not None else None, subjects=subjects)

@@ -78,6 +78,34 @@ def test_analysis_pause_errors_and_resumption(tmp_path, prefetch):
     assert all(p.status != 'Pending' for p in project.photos)
 
 
+def test_quick_cull_limits_decoded_pixels_and_preserves_byte_identity(tmp_path):
+    from src.model_registry import QUICK_CULL_SIZE, engine_signature
+
+    source = tmp_path/'originals'
+    source.mkdir()
+    photo_path = source/'large.jpg'
+    Image.new('RGB', (1600, 1000), 'blue').save(photo_path)
+    sizes = []
+
+    def assess(image, config):
+        sizes.append(image.size)
+        return SimpleNamespace(unified_score=85, classification='Keep', review_reasons=[])
+
+    pipeline = SimpleNamespace(run=assess)
+    full, quick = Project(str(source)), Project(str(source), quick_cull=True)
+    for project in (full, quick):
+        project.scan()
+        project.analyze(pipeline, None, threading.Event(), lambda photo: None, prefetch=True)
+    assert sizes == [(1600, 1000), (QUICK_CULL_SIZE, 480)]
+    original, preview = [p.photos[0].duplicate_features for p in (full, quick)]
+    assert original['file_sha256'] == preview['file_sha256']
+    assert original['pixels_sha256'] and not preview['pixels_sha256']
+    assert engine_signature() != engine_signature(quick_cull=True)
+    saved = tmp_path/'quick.iqa.json'
+    quick.save(saved)
+    assert Project.load(saved).quick_cull
+
+
 def test_export_never_overwrites_sources_and_preserves_names(tmp_path):
     project = collection(tmp_path)
     for photo in project.photos:

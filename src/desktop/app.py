@@ -50,6 +50,7 @@ class DesktopApp:
         self.recursive = tk.BooleanVar(value=True)
         self.shot = tk.StringVar(value='auto')
         self.motion = tk.StringVar(value='auto')
+        self.quick_cull = tk.BooleanVar(value=False)
         self.style = tk.StringVar(value='Balanced')
         self.one_per_burst = tk.BooleanVar(value=True)
         self.view = tk.StringVar(value='All')
@@ -106,6 +107,7 @@ class DesktopApp:
             self.recursive.set(project.recursive)
             self.shot.set(project.shot_type)
             self.motion.set(project.motion_intent)
+            self.quick_cull.set(project.quick_cull)
             self.style.set(project.style)
             self.one_per_burst.set(project.one_per_burst)
             self.preferences_valid = True
@@ -126,7 +128,8 @@ class DesktopApp:
             source = Path(path).resolve(strict=True)
             if not source.is_dir():
                 raise ValueError('Choose a photo folder.')
-            project = Project(str(source), self.settings(), self.recursive.get(), self.shot.get(), self.motion.get(), self.style.get())
+            project = Project(str(source), self.settings(), self.recursive.get(), self.shot.get(), self.motion.get(),
+                              self.style.get(), quick_cull=self.quick_cull.get())
             project.scan()
             checkpoint = self.session_store.create(project)
             self.activate(project, checkpoint)
@@ -227,8 +230,8 @@ class DesktopApp:
             self.refresh()
 
     def config_changed(self):
-        return self.project is not None and (self.shot.get(), self.motion.get(), self.recursive.get()) != (
-            self.project.shot_type, self.project.motion_intent, self.project.recursive)
+        return self.project is not None and (self.shot.get(), self.motion.get(), self.recursive.get(), self.quick_cull.get()) != (
+            self.project.shot_type, self.project.motion_intent, self.project.recursive, self.project.quick_cull)
 
     def update(self, silent=False):
         if self.preference_timer is not None:
@@ -275,6 +278,7 @@ class DesktopApp:
         self.count_control.configure(state='disabled' if self.busy else 'normal')
         self.burst_control.configure(state='disabled' if self.busy else 'normal')
         self.recursive_control.configure(state='disabled' if self.busy else 'normal')
+        self.quick_cull_control.configure(state='disabled' if self.busy else 'normal')
         for control in (self.shot_control, self.motion_control, self.style_control):
             control.configure(state='disabled' if self.busy else 'readonly')
         from .menus import sync_menus
@@ -302,15 +306,17 @@ class DesktopApp:
             return
         if not self.update():
             return
-        changed_intent = (self.shot.get(), self.motion.get()) != (self.project.shot_type, self.project.motion_intent)
+        changed_intent = (self.shot.get(), self.motion.get(), self.quick_cull.get()) != (
+            self.project.shot_type, self.project.motion_intent, self.project.quick_cull)
         if changed_intent and any(p.status in ('Keep', 'Review', 'Error') for p in self.project.photos if not p.recycled):
-            if not messagebox.askyesno('Reassess with new settings?', 'The shot or motion intent has changed. Recalculate quality scores? Your manual decisions and protected photos will be preserved.'):
+            if not messagebox.askyesno('Reassess with new settings?', 'The assessment settings have changed. Recalculate quality scores? Your manual decisions and protected photos will be preserved.'):
                 return
             for photo in self.project.photos:
                 if not photo.recycled and photo.status in ('Keep', 'Review', 'Error'):
                     photo.status, photo.score, photo.reasons = 'Pending', 0.0, []
                     photo.signature = photo.group = ''
         self.project.shot_type, self.project.motion_intent = self.shot.get(), self.motion.get()
+        self.project.quick_cull = self.quick_cull.get()
         self.project.recursive = self.recursive.get()
         self.checkpoint()
         self.busy = True
@@ -882,6 +888,7 @@ class DesktopApp:
                 messagebox.showinfo('Apply preferences', 'Analyze with the changed preferences, or restore the previous preferences, before finishing.')
                 return False
             self.project.shot_type, self.project.motion_intent = self.shot.get(), self.motion.get()
+            self.project.quick_cull = self.quick_cull.get()
             self.project.recursive = self.recursive.get()
             self.checkpoint()
         try:

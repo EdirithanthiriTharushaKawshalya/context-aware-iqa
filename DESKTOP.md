@@ -428,6 +428,14 @@ Focus, exposure and duplicate fingerprints still use the full decoded image.
 The current Windows distribution uses CPU PyTorch. Source installations with a
 CUDA-capable PyTorch runtime and available GPU select that GPU for inference.
 
+Enable **Quick cull** beside the photo-count control for an initial pass on
+large folders. It scores renditions up to 768 pixels on the long edge, including
+sensor-decoded RAW renditions. Interpret those decisions as provisional and use
+the original viewer at 100% for critical focus. Quick cull retains byte-level
+exact-copy checks and uses the small rendition for visual burst suggestions.
+Clear the checkbox and reanalyze to assess at full resolution. The project saves
+the chosen mode and preserves explicit photographer decisions during reanalysis.
+
 ```powershell
 python -m pip install -r requirements-desktop.txt
 python -m PyInstaller desktop.spec

@@ -96,6 +96,10 @@ def build(app):
     app.count_control.pack(side='left')
     app.burst_control = ttk.Checkbutton(count_bar, text='Best shot per burst', variable=app.one_per_burst)
     app.burst_control.pack(side='left', padx=(16,0))
+    app.quick_cull_control = ttk.Checkbutton(count_bar, text='Quick cull', variable=app.quick_cull,
+                                             command=app.configuration_changed)
+    app.quick_cull_control.pack(side='left', padx=(16,0))
+    hint(app.quick_cull_control, 'Use a smaller rendition for a faster first pass. Open the original at 100% to check fine detail.')
     hint(app.burst_control, 'Choose one recommended photo per exact-copy or burst group. Your explicit choices and protected photos are always preserved.')
     hint(app.count_control, 'Optional: leave blank for all suitable photos, or enter the size of your final selection.')
     options = ttk.Frame(setup, style='Card.TFrame')

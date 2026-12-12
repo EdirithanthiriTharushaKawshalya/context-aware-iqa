@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from .image_io import SUPPORTED, RAW, RAW_RENDER_PROFILE, is_raw, read_photo
+from src.model_registry import QUICK_CULL_SIZE
 
 
 def photo_entries(root, recursive):
@@ -98,6 +99,7 @@ class Project:
     finish_summary: dict = field(default_factory=dict)
     assessment_signature: str = ''
     one_per_burst: bool = True
+    quick_cull: bool = False
 
     def update_duplicate_groups(self):
         from .duplicates import group_photos
@@ -403,7 +405,7 @@ class Project:
 
         path = self.path_for(photo)
         original = path.stat()
-        image = read_photo(path)
+        image = read_photo(path, size=(QUICK_CULL_SIZE,)*2 if self.quick_cull else None)
         with path.open('rb') as handle:
             digest = hashlib.file_digest(handle, 'sha256').hexdigest()
         current = path.stat()
@@ -466,6 +468,8 @@ class Project:
                     photo.review_reasons = ['The combined assessment is below the Keep threshold; inspect focus, exposure, and contrast.']
                 photo.reasons = list(photo.review_reasons)
                 photo.reasons.extend(getattr(result, 'assessment_notes', []))
+                if self.quick_cull:
+                    photo.reasons.append('Quick cull uses a reduced rendering. Inspect critical focus at 100% or reassess at full resolution.')
                 if is_raw(path):
                     photo.reasons.append('RAW assessment uses a neutral rendering without automatic brightening. Lightroom/XMP edits are not applied.')
                     if getattr(result, 'local_features', {}).get('raw_focus_gain', 1.) > 1:
@@ -495,21 +499,22 @@ class Project:
         if file_sha256 is None:
             with self.path_for(photo).open('rb') as handle:
                 file_sha256 = hashlib.file_digest(handle,'sha256').hexdigest()
-        photo.duplicate_features = describe(image,localization,metadata,file_sha256)
+        photo.duplicate_features = describe(image, localization, metadata, file_sha256,
+                                           full_pixels=not self.quick_cull)
         photo.signature = photo.duplicate_features['phash']
 
     def refresh_duplicate_fingerprints(self, progress=None, before_photo=None):
         """Upgrade saved assessments without rerunning their quality models."""
-        from .duplicates import VERSION, capture_metadata
+        from .duplicates import VERSION
         for photo in self.photos:
             if photo.recycled or photo.status not in ('Keep','Review') or photo.duplicate_features.get('version') == VERSION:
                 continue
             if before_photo:
                 before_photo(photo)
             try:
-                image = read_photo(self.path_for(photo))
-                metadata = capture_metadata(image.getexif())
-                self.describe_duplicates(photo,image,metadata)
+                image, metadata, digest = self._read_assessment_input(photo)
+                with image:
+                    self.describe_duplicates(photo, image, metadata, file_sha256=digest)
             except (OSError,ValueError) as exc:
                 photo.reasons.append(f'Duplicate comparison unavailable: {exc}')
             if progress:

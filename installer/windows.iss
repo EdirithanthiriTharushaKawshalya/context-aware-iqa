@@ -6,7 +6,7 @@
 ; Preserve the original uninstall identity when updating an existing install.
 AppId=Context-Aware IQA
 AppName=Context Aware IQA
-AppVersion=0.10.4
+AppVersion=0.10.5
 DefaultDirName={localappdata}\Programs\ContextAwareIQA
 DefaultGroupName=Context Aware IQA
 PrivilegesRequired=lowest
